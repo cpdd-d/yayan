@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yayan"
+version = "0.5.0"
+description = "雅言（Yayan）v0.5 原型实现"
+requires-python = ">=3.10"
+
+[tool.setuptools]
+packages = ["yayan"]
