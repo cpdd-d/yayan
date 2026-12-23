@@ -1,4 +1,6 @@
-"""JavaScript/TypeScript 转译后端（v0.4，见 docs/10-互操作规范-v0.4.md）。"""
+"""JavaScript/TypeScript 转译后端（v0.4，见 docs/10-互操作规范-v0.4.md；v0.6 见 docs/12-互操作规范-v0.6.md）。"""
+import os
+
 from .ast_nodes import (
     Binary,
     BoolLit,
@@ -442,11 +444,22 @@ function toJS(v) {
   }
   return v;
 }
+function checkExternalArg(v) {
+  if (v === null || typeof v === "string" || typeof v === "boolean" || typeof v === "number" || isFloat(v)) return;
+  if (isArray(v)) {
+    for (var i = 0; i < v.length; i++) checkExternalArg(v[i]);
+    return;
+  }
+  err("类型不符：不能把 " + typeName(v) + " 传给外部函数");
+}
 function call(fn, args) {
   if (typeof fn !== "function") err("类型不符：" + typeName(fn) + " 不可调用");
   if (fn.__yayan || fn.__yayan_builtin) return fn(args);
   var jsArgs = [];
-  for (var i = 0; i < args.length; i++) jsArgs.push(toJS(args[i]));
+  for (var i = 0; i < args.length; i++) {
+    checkExternalArg(args[i]);
+    jsArgs.push(toJS(args[i]));
+  }
   var result;
   try {
     result = fn.apply(null, jsArgs);
@@ -455,12 +468,75 @@ function call(fn, args) {
   }
   return fromJS(result);
 }
-function member(obj, name) {
-  if (obj === null || typeof obj !== "object" || isArray(obj) || isFloat(obj)) {
-    err("仅引入的外部对象支持成员访问");
+function isExternalObject(v) {
+  if (v === null) return false;
+  var t = typeof v;
+  if (t === "object") return !isArray(v) && !isFloat(v);
+  if (t === "function") return !v.__yayan && !v.__yayan_builtin;
+  return false;
+}
+var __memberCache = [];
+function bindMember(owner, name, fn) {
+  for (var i = 0; i < __memberCache.length; i++) {
+    var m = __memberCache[i];
+    if (m.owner === owner && m.name === name && m.fn === fn) return m.bound;
   }
-  if (!(name in obj)) err("外部对象无成员");
-  return fromJS(obj[name]);
+  var bound = function () { return fn.apply(owner, arguments); };
+  __memberCache.push({ owner: owner, name: name, fn: fn, bound: bound });
+  return bound;
+}
+function member(obj, name) {
+  if (!isExternalObject(obj)) err("仅引入的外部对象支持成员访问");
+  var exists;
+  try {
+    exists = name in obj;
+  } catch (e) {
+    err("外部对象成员访问失败：" + (e && e.message ? e.message : String(e)));
+  }
+  if (!exists) err("外部对象无成员");
+  var value;
+  try {
+    value = obj[name];
+  } catch (e2) {
+    err("外部对象成员访问失败：" + (e2 && e2.message ? e2.message : String(e2)));
+  }
+  if (typeof value === "function") return fromJS(bindMember(obj, name, value));
+  return fromJS(value);
+}
+var __modules = {};
+function registerModule(id, code, deps) {
+  __modules[id] = { code: code, deps: deps || {}, module: null, loaded: false };
+}
+function loadModule(id) {
+  var entry = __modules[id];
+  if (!entry) err("未知模块：" + id);
+  if (entry.loaded) return entry.module.exports;
+  var mod = { exports: {} };
+  entry.module = mod;
+  entry.loaded = true;
+  var req = function (spec) {
+    if (typeof spec !== "string") err("模块内 require 参数必须为字符串");
+    if (has(entry.deps, spec)) return loadModule(entry.deps[spec]);
+    err("模块内 require 无法解析：" + spec);
+  };
+  try {
+    var factory = new Function("module", "exports", "require", entry.code);
+    factory.call(mod.exports, mod, mod.exports, req);
+  } catch (e) {
+    entry.loaded = false;
+    entry.module = null;
+    throw e;
+  }
+  return mod.exports;
+}
+function importModule(id) {
+  var exported;
+  try {
+    exported = loadModule(id);
+  } catch (e) {
+    err("引入 JavaScript 文件失败：" + (e && e.message ? e.message : String(e)));
+  }
+  return fromJS(exported);
 }
 function makeExports(scope) {
   var out = {};
@@ -499,7 +575,9 @@ return {
   call: call,
   index: index,
   member: member,
-  iterItems: iterItems
+  iterItems: iterItems,
+  registerModule: registerModule,
+  importModule: importModule
 };
 '''
 
@@ -529,6 +607,149 @@ def _js_string(text):
     return "".join(out)
 
 
+def _parse_js_string_literal(code, start):
+    quote = code[start]
+    out = []
+    i = start + 1
+    n = len(code)
+    simple = {
+        "n": "\n",
+        "r": "\r",
+        "t": "\t",
+        "b": "\b",
+        "f": "\f",
+        "v": "\v",
+        "0": "\0",
+        "\\": "\\",
+        "'": "'",
+        '"': '"',
+        "/": "/",
+        "`": "`",
+    }
+    while i < n:
+        ch = code[i]
+        if ch == quote:
+            return "".join(out), i + 1
+        if ch == "\\":
+            i += 1
+            if i >= n:
+                return None
+            esc = code[i]
+            if esc in simple:
+                out.append(simple[esc])
+                i += 1
+            elif esc == "x" and i + 2 < n:
+                digits = code[i + 1 : i + 3]
+                try:
+                    out.append(chr(int(digits, 16)))
+                except ValueError:
+                    return None
+                i += 3
+            elif esc == "u" and i + 4 < n:
+                digits = code[i + 1 : i + 5]
+                try:
+                    out.append(chr(int(digits, 16)))
+                except ValueError:
+                    return None
+                i += 5
+            elif esc == "\n":
+                i += 1
+            elif esc == "\r":
+                i += 1
+                if i < n and code[i] == "\n":
+                    i += 1
+            else:
+                out.append(esc)
+                i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return None
+
+
+def _skip_js_space_and_comments(code, i):
+    n = len(code)
+    while i < n:
+        if code[i].isspace():
+            i += 1
+        elif i + 1 < n and code[i : i + 2] == "//":
+            end = code.find("\n", i + 2)
+            i = n if end == -1 else end + 1
+        elif i + 1 < n and code[i : i + 2] == "/*":
+            end = code.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+        else:
+            break
+    return i
+
+
+def _find_static_requires(code):
+    """提取 JS 模块中形如 require("...") 的静态字符串字面量引用（按出现顺序）。"""
+    results = []
+    i = 0
+    n = len(code)
+    prev_sig = ""
+    while i < n:
+        ch = code[i]
+        if ch == "/" and i + 1 < n and code[i + 1] == "/":
+            end = code.find("\n", i + 2)
+            i = n if end == -1 else end + 1
+            continue
+        if ch == "/" and i + 1 < n and code[i + 1] == "*":
+            end = code.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            continue
+        if ch in ('"', "'", "`"):
+            j = i + 1
+            while j < n:
+                if code[j] == "\\":
+                    j += 2
+                    continue
+                if code[j] == ch:
+                    j += 1
+                    break
+                j += 1
+            i = j
+            prev_sig = "str"
+            continue
+        if ch.isascii() and (ch.isalnum() or ch in "_$"):
+            j = i
+            while (
+                j < n
+                and code[j].isascii()
+                and (code[j].isalnum() or code[j] in "_$")
+            ):
+                j += 1
+            word = code[i:j]
+            if word == "require" and prev_sig != ".":
+                k = _skip_js_space_and_comments(code, j)
+                if k < n and code[k] == "(":
+                    k = _skip_js_space_and_comments(code, k + 1)
+                    if k < n and code[k] in ('"', "'"):
+                        parsed = _parse_js_string_literal(code, k)
+                        if parsed is not None:
+                            value, k2 = parsed
+                            k2 = _skip_js_space_and_comments(code, k2)
+                            if k2 < n and code[k2] == ")":
+                                results.append(value)
+                                i = k2 + 1
+                                prev_sig = ")"
+                                continue
+            i = j
+            prev_sig = "id"
+            continue
+        if not ch.isspace():
+            prev_sig = ch
+        i += 1
+    return results
+
+
+def _is_local_js_require(spec):
+    if not spec.endswith((".js", ".cjs")):
+        return False
+    return spec.startswith(("./", "../")) or os.path.isabs(spec)
+
+
 def _parse(source, filename):
     tokens = Lexer(source, filename=filename).tokenize()
     return Parser(tokens, filename=filename).parse()
@@ -546,6 +767,11 @@ class _Compiler:
         self._scope_id = 0
         self._iter_id = 0
         self._in_function = False
+        self._base_dir = (
+            os.path.dirname(os.path.abspath(filename)) if filename else os.getcwd()
+        )
+        self._module_paths = {}
+        self._module_defs = []
 
     def error(self, message, node):
         raise YayanTranspileError(message, node.line, node.col, self.filename)
@@ -565,7 +791,57 @@ class _Compiler:
         self.emit("var $s0 = $rt.globalScope();")
         self.compile_statements(program.stmts, "$s0")
         self.emit("return $rt.makeExports($s0);")
-        return "\n".join(self.lines)
+        registrations = []
+        for module_id, code, deps in self._module_defs:
+            dep_items = ", ".join(
+                f"{_js_string(spec)}: {_js_string(target)}"
+                for spec, target in deps.items()
+            )
+            registrations.append(
+                f"$rt.registerModule({_js_string(module_id)}, "
+                f"{_js_string(code)}, {{{dep_items}}});"
+            )
+        return "\n".join(registrations + self.lines)
+
+    def _resolve_module_path(self, spec, base_dir):
+        if os.path.isabs(spec):
+            return os.path.normpath(spec)
+        return os.path.normpath(os.path.join(base_dir, spec))
+
+    def _register_module(self, path, display_name, stmt):
+        key = os.path.normcase(os.path.normpath(os.path.abspath(path)))
+        existing = self._module_paths.get(key)
+        if existing is not None:
+            return existing
+        module_id = f"m{len(self._module_paths) + 1}"
+        self._module_paths[key] = module_id
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            self.error(
+                f"引入 JavaScript 文件失败：找不到文件：{display_name}", stmt
+            )
+        try:
+            code = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            self.error(
+                f"引入 JavaScript 文件失败：文件不是有效的 UTF-8：{display_name}",
+                stmt,
+            )
+        deps = {}
+        module_dir = os.path.dirname(path)
+        for spec in _find_static_requires(code):
+            if not _is_local_js_require(spec):
+                self.error(
+                    "暂不支持转译：模块内 require 仅支持 .js/.cjs 本地文件"
+                    f"（{spec}）",
+                    stmt,
+                )
+            dep_path = self._resolve_module_path(spec, module_dir)
+            deps[spec] = self._register_module(dep_path, spec, stmt)
+        self._module_defs.append((module_id, code, deps))
+        return module_id
 
     def compile_statements(self, stmts, scope):
         for stmt in stmts:
@@ -652,12 +928,21 @@ class _Compiler:
                 self.emit(f"return {self.compile_expr(stmt.expr, scope)};")
             return
         if isinstance(stmt, ImportStmt):
-            if stmt.module.endswith((".js", ".cjs", ".mjs", ".ts", ".mts", ".cts")):
+            module = stmt.module
+            if module.endswith((".js", ".cjs")):
+                path = self._resolve_module_path(module, self._base_dir)
+                module_id = self._register_module(path, module, stmt)
+                self.emit(
+                    f"$rt.set({scope}, {_js_string(stmt.alias)}, "
+                    f"$rt.importModule({_js_string(module_id)}), null);"
+                )
+                return
+            if module.endswith((".mjs", ".ts", ".mts", ".cts")):
                 self.error(
-                    f"暂不支持转译：引入 JavaScript/TypeScript 模块（{stmt.module}）",
+                    f"暂不支持转译：引入 JavaScript/TypeScript 模块（{module}）",
                     stmt,
                 )
-            self.error(f"暂不支持转译：引入 Python 模块（{stmt.module}）", stmt)
+            self.error(f"暂不支持转译：引入 Python 模块（{module}）", stmt)
         if isinstance(stmt, ExprStmt):
             self.emit(f"{self.compile_expr(stmt.expr, scope)};")
             return

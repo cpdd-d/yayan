@@ -250,15 +250,17 @@ class JsBridgeErrorTests(YayanCliMixin, unittest.TestCase):
             line=1,
         )
 
-    def test_build_rejects_js_module_import(self):
+    def test_build_rejects_unsupported_js_module_suffixes(self):
         self.require_impl()
-        path = self.write_program(program('引 "工具.js" 为 工', "言(工.加(1, 2))"))
-        res = run_yayan("build", str(path))
-        self.assert_error(
-            res,
-            "转译",
-            "暂不支持转译：引入 JavaScript/TypeScript 模块（工具.js）",
-        )
+        for name in ("模块.ts", "模块.mts", "模块.cts", "模块.mjs"):
+            with self.subTest(name=name):
+                path = self.write_program(program(f'引 "{name}" 为 模', "言(1)"))
+                res = run_yayan("build", str(path))
+                self.assert_error(
+                    res,
+                    "转译",
+                    f"暂不支持转译：引入 JavaScript/TypeScript 模块（{name}）",
+                )
 
 
 class JsBridgeExampleTests(YayanCliMixin, unittest.TestCase):
