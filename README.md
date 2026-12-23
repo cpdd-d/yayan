@@ -2,8 +2,8 @@
 
 > 一门**以中文为主、英文半角标点与英文消歧为辅**的编程语言。同一个内核，按开发场景切换中文后缀：`.雅言`（通用）、`.网页`（网页）、`.视觉`（视觉设计）。
 
-[![版本](https://img.shields.io/badge/version-0.6.0-2b5cff?style=flat-square)](./docs/12-互操作规范-v0.6.md)
-[![规范](https://img.shields.io/badge/spec-v0.1%20%E2%86%92%20v0.6-555?style=flat-square)](./docs/07-语言规范-v0.1.md)
+[![版本](https://img.shields.io/badge/version-0.7.0-2b5cff?style=flat-square)](./docs/13-Python转译规范-v0.7.md)
+[![规范](https://img.shields.io/badge/spec-v0.1%20%E2%86%92%20v0.7-555?style=flat-square)](./docs/07-语言规范-v0.1.md)
 [![许可证](https://img.shields.io/badge/license-GPL--3.0-green?style=flat-square)](./LICENSE)
 
 ---
@@ -18,13 +18,13 @@
 
 | 内容 | 状态 |
 | --- | --- |
-| 规范文档 `docs/01`–`docs/12`、原始构想 `背景，要求，设定.txt` | 已在本仓库 |
-| `pyproject.toml`（`name = "yayan"`，`version = "0.6.0"`）、`LICENSE`（GPL-3.0） | 已在本仓库 |
-| 解释器与转译源码 `yayan/`（14 个 Python 文件） | 已在本仓库 |
-| 测试 `tests/`（18 个文件） | 已在本仓库 |
-| 示例 `examples/`（15 个雅言源文件 + 1 个 `工具.js`） | 已在本仓库 |
+| 规范文档 `docs/01`–`docs/13`、原始构想 `背景，要求，设定.txt` | 已在本仓库 |
+| `pyproject.toml`（`name = "yayan"`，`version = "0.7.0"`）、`LICENSE`（GPL-3.0） | 已在本仓库 |
+| 解释器与转译源码 `yayan/`（15 个 Python 文件） | 已在本仓库 |
+| 测试 `tests/`（19 个文件） | 已在本仓库 |
+| 示例 `examples/`（16 个雅言源文件 + 1 个 `工具.js`） | 已在本仓库 |
 
-因此：下文的命令、测试与官方样例校验均可在仓库根目录直接复跑（已通过 `python -m unittest discover -s tests` 实测 429 项全部通过）。
+因此：下文的命令、测试与官方样例校验均可在仓库根目录直接复跑（已通过 `python -m unittest discover -s tests` 实测 460 项全部通过）。
 
 ## 核心设计
 
@@ -61,8 +61,8 @@
 
 ## 当前版本与进度
 
-- **语言版本**：v0.6.0（版本号见 `pyproject.toml`；`python -m yayan version` 输出 `雅言 v0.6.0`）。
-- **规范版本**：v0.6，共 12 篇文档（`docs/01`–`docs/12`），其中 `07`–`12` 为逐版冻结的语言／场景／互操作规范。
+- **语言版本**：v0.7.0（版本号见 `pyproject.toml`；`python -m yayan version` 输出 `雅言 v0.7.0`）。
+- **规范版本**：v0.7，共 13 篇文档（`docs/01`–`docs/13`），其中 `07`–`13` 为逐版冻结的语言／场景／互操作／转译规范。
 - **已记录的能力线**（以 `docs/05` §5 的落地记录为准）：
 
 | 版本 | 落地内容 |
@@ -73,18 +73,19 @@
 | v0.4 | JavaScript/TypeScript 互操作：`build` 转译为自包含 ES3 兼容 UMD 模块、导出顶层绑定、生成 `.d.ts` |
 | v0.5 | 反向互操作：解释器内 `引 "工具.js" 为 工` 引入并调用本地 CommonJS 模块（`run` 与 `yayan.load` 均可用） |
 | v0.6 | 转译 `引` JS 模块：`build` / `yayan.transpile` 把 `引 "<路径>.js"`/`.cjs` 内联进自包含 UMD 产物，值转换、方法 `this`、模块缓存与错误语义对齐 v0.5 |
+| v0.7 | Python 转译后端：`build-python` / `yayan.transpile_python` 把核心 `.雅言` 转译为自包含 Python 3.10+ 脚本；作用域、类型标注、显示、内建、`引` Python 模块与错误语义对齐解释器 |
 
-- **测试基线**：**429 项**一致性测试全部通过（既有 400 项 + v0.6 新增 29 项；通过 429、跳过 0、失败 0；[12-互操作规范-v0.6](./docs/12-互操作规范-v0.6.md) §5），官方样例输出逐字节匹配。仓库内已实测复跑通过（当前环境含 `node`，JS 桥接与转译执行用例未触发跳过）。
-- **未实现**（详见 [12-互操作规范-v0.6](./docs/12-互操作规范-v0.6.md) §0）：TypeScript/ES 模块（`.ts`/`.mts`/`.cts`/`.mjs`）、npm 与 Node 内置模块的转译解析、模块内动态 `require`、在雅言中构造 JS 对象、`Promise`/异步、`.网页`/`.视觉` 转译、Python 转译与 source map。
+- **测试基线**：**460 项**一致性测试全部通过（既有 429 项零回归 + v0.7 新增 31 项；通过 460、跳过 0、失败 0；[13-Python转译规范-v0.7](./docs/13-Python转译规范-v0.7.md) §6），官方样例输出逐字节匹配。仓库内已实测复跑通过（当前环境含 `node`，JS 桥接与转译执行用例未触发跳过）。
+- **未实现**（详见 [13-Python转译规范-v0.7](./docs/13-Python转译规范-v0.7.md) §0 与 [12-互操作规范-v0.6](./docs/12-互操作规范-v0.6.md) §0）：TypeScript/ES 模块（`.ts`/`.mts`/`.cts`/`.mjs`）、npm 与 Node 内置模块的转译解析、模块内动态 `require`、在雅言中构造 JS 对象、`Promise`/异步、`.网页`/`.视觉` 转译、Python 转译 `.网页`/`.视觉` 与 `引` JS 模块、source map。
 
 ## 快速开始
 
-**环境要求**：Python 3.10+（仅标准库，无需第三方依赖）。若要用 v0.5 的 JS 桥接或执行 v0.6 的 `build` 产物，需要 `node`，Windows 下可回退 `cscript`（JScript 5.8，模块须为 ES3 兼容语法）。
+**环境要求**：Python 3.10+（仅标准库，无需第三方依赖）。若要用 v0.5 的 JS 桥接或执行 v0.6 的 `build` 产物，需要 `node`，Windows 下可回退 `cscript`（JScript 5.8，模块须为 ES3 兼容语法）。v0.7 的 `build-python` 产物只依赖 Python 3.10+ 标准库。
 
 在仓库根目录执行以下命令：
 
 ```bash
-python -m yayan version                          # 雅言 v0.6.0
+python -m yayan version                          # 雅言 v0.7.0
 python -m yayan --help                           # 命令行用法
 
 python -m yayan run   examples/你好.雅言          # 核心场景：你好， 雅言
@@ -94,10 +95,13 @@ python -m yayan run   examples/视觉/主题.视觉      # 生成 CSS 规则
 python -m yayan run   examples/网页/样式页.网页    # .网页 引入 .视觉 并内嵌样式
 python -m yayan run   examples/互操作/调用JS.雅言  # 解释器调用本地 CommonJS 模块（需 node/cscript）
 python -m yayan run   examples/互操作/转译JS.雅言  # v0.6 新样例：build 也支持 引 JS 模块
+python -m yayan run   examples/互操作/转译Python.雅言  # v0.7 新样例：Python 转译样例
 
 python -m yayan check examples/算法.雅言          # 只做词法、语法检查，不执行
 python -m yayan build examples/算法.雅言 --out 算法.js --dts   # 转译为 JS + .d.ts
 python -m yayan build examples/互操作/转译JS.雅言 --out 转译JS.js   # 内联 引 的 JS 模块
+python -m yayan build-python examples/算法.雅言 --out 算法.py  # v0.7：转译为 Python 3.10+ 脚本
+python 算法.py                                   # 运行生成的 Python，输出与 run 逐字节一致
 ```
 
 CLI 契约（[07-语言规范-v0.1](./docs/07-语言规范-v0.1.md) §7）：`run` 只输出程序自身结果；`check` 成功输出 `检查通过：<路径>`；错误一律走 stderr，格式 `错误[类别] <文件>:<行>:<列>: 消息`，退出码 1。
@@ -140,15 +144,28 @@ python -m yayan build examples/互操作/转译JS.雅言 --out 转译JS.js
 node -e 'require("./转译JS.js")'   # 42 / 来自 JavaScript / 5 / 第1号 第2号
 ```
 
+把核心 `.雅言` 程序转译为可独立运行的 Python 脚本（v0.7，见 [13-Python转译规范-v0.7](./docs/13-Python转译规范-v0.7.md)）：
+
+```bash
+python -m yayan build-python examples/互操作/转译Python.雅言 --out 转译Python.py
+python 转译Python.py   # 5! = 120 / 平方和 = 14 / 下取整 = 3
+```
+
+```python
+import yayan
+
+py = yayan.transpile_python('言("你好")\n')
+```
+
 ## 目录结构
 
 ```
 yayan/
 ├── README.md                 # 本文件：项目门面
 ├── LICENSE                   # GNU GPL v3.0（仓库原有）
-├── pyproject.toml            # 打包元数据：name=yayan, version=0.6.0, requires-python>=3.10
+├── pyproject.toml            # 打包元数据：name=yayan, version=0.7.0, requires-python>=3.10
 ├── 背景，要求，设定.txt        # 原始构想原文（docs/01 用 ../ 引用，位置不可变）
-├── docs/                     # 规范文档 01–12
+├── docs/                     # 规范文档 01–13
 │   ├── 01-背景与问题定义.md
 │   ├── 02-需求与设计设定.md
 │   ├── 03-设计原则与借鉴.md
@@ -160,10 +177,11 @@ yayan/
 │   ├── 09-场景语言规范-v0.3.md
 │   ├── 10-互操作规范-v0.4.md
 │   ├── 11-互操作规范-v0.5.md
-│   └── 12-互操作规范-v0.6.md
-├── yayan/                    # 解释器、CLI、转译器、JS 桥接（14 个 Python 文件）
-├── tests/                    # unittest 一致性测试（18 个文件）
-└── examples/                 # 示例工程（15 个雅言源文件 + 1 个工具.js）
+│   ├── 12-互操作规范-v0.6.md
+│   └── 13-Python转译规范-v0.7.md
+├── yayan/                    # 解释器、CLI、转译器、JS 桥接、Python 转译（15 个 Python 文件）
+├── tests/                    # unittest 一致性测试（19 个文件）
+└── examples/                 # 示例工程（16 个雅言源文件 + 1 个工具.js）
     ├── 你好.雅言              # 核心官方样例
     ├── 算法.雅言              # 核心官方样例
     ├── 分支与循环.雅言         # 核心官方样例
@@ -176,7 +194,7 @@ yayan/
     ├── 字符串与转义.雅言       # 核心示例
     ├── 网页/                  # .网页 场景示例（首页、样式页）
     ├── 视觉/                  # .视觉 场景示例（主题）
-    └── 互操作/                # 雅言 ↔ JavaScript 示例（调用JS.雅言、转译JS.雅言、工具.js）
+    └── 互操作/                # 雅言 ↔ JS/Python 示例（调用JS.雅言、转译JS.雅言、转译Python.雅言、工具.js）
 ```
 
 约定：`docs/` 内文档互相以 `./xx-….md` 引用、以 `../背景，要求，设定.txt` 与 `../README.md` 回指根目录，**移动文档会破坏这些相对链接**；中文文件名是语言本体的一部分，不做英文改名或加 ASCII 后缀。
@@ -189,7 +207,7 @@ yayan/
 | [02-需求与设计设定](./docs/02-需求与设计设定.md) | 把原文「要求／设定」逐条编号（R1–R8、S1–S4）并给出验收视角。 |
 | [03-设计原则与借鉴](./docs/03-设计原则与借鉴.md) | 表达层级与主次顺序、英文与标点原则、向 C++/Python/Rust 借鉴什么。 |
 | [04-待定问题与下一步](./docs/04-待定问题与下一步.md) | Q1–Q10 待定问题清单、整理假设与后续最小行动。 |
-| [05-可行性与分阶段路线图](./docs/05-可行性与分阶段路线图.md) | 最终目标与阶段目标分层、技术路线选择，以及 v0.1–v0.6 逐版落地记录。 |
+| [05-可行性与分阶段路线图](./docs/05-可行性与分阶段路线图.md) | 最终目标与阶段目标分层、技术路线选择，以及 v0.1–v0.7 逐版落地记录。 |
 | [06-命名与后缀方案](./docs/06-命名与后缀方案.md) | 「雅言」的出处与取舍、中文场景后缀规则、备选方案与工程备注。 |
 | [07-语言规范-v0.1](./docs/07-语言规范-v0.1.md) | 核心语言基线：词法、语法、语义、内置函数、CLI 契约与 4 个官方验收样例。 |
 | [08-场景语言规范-v0.2](./docs/08-场景语言规范-v0.2.md) | `.网页`（`标`/`空标`/`成页`）与 `.视觉`（`式`）场景规则及官方样例。 |
@@ -197,10 +215,11 @@ yayan/
 | [10-互操作规范-v0.4](./docs/10-互操作规范-v0.4.md) | 转译互操作：`build`／`yayan.transpile`、ES3 兼容 UMD、JS 调用导出、`.d.ts`。 |
 | [11-互操作规范-v0.5](./docs/11-互操作规范-v0.5.md) | 反向互操作：`引 "工具.js" 为 工` 调用本地 CommonJS 模块、值转换与错误规则。 |
 | [12-互操作规范-v0.6](./docs/12-互操作规范-v0.6.md) | 转译 `引` JS 模块：`build`／`yayan.transpile` 内联 `.js`/`.cjs`、模块内本地 `require`、错误与逐字节样例。 |
+| [13-Python转译规范-v0.7](./docs/13-Python转译规范-v0.7.md) | Python 转译后端：`build-python`／`yayan.transpile_python`、作用域/类型/显示/内建/`引` Python 模块映射与逐字节样例。 |
 
 ## 示例清单
 
-仓库 `examples/` 共 **16 个文件**：15 个雅言源文件（`.雅言` 12 个、`.网页` 2 个、`.视觉` 1 个）与 1 个被调用的 `工具.js`；其中 9 个不使用 `引` 的核心示例。规范中给出完整代码与期望输出的官方样例为下表 10 个条目（9 个雅言源文件 + `工具.js`）。
+仓库 `examples/` 共 **17 个文件**：16 个雅言源文件（`.雅言` 13 个、`.网页` 2 个、`.视觉` 1 个）与 1 个被调用的 `工具.js`；其中 9 个不使用 `引` 的核心示例。规范中给出完整代码与期望输出的官方样例分别见 `docs/07`–`docs/13` 与下表。
 
 **核心场景 `.雅言`（`examples/` 根）**
 
@@ -230,6 +249,7 @@ yayan/
 | --- | --- |
 | `examples/互操作/调用JS.雅言` | `引 "工具.js" 为 工`，调用导出函数、读取导出值、链式调用有状态方法 |
 | `examples/互操作/转译JS.雅言` | v0.6 新样例：同一调用模式经 `build` 内联转译后输出与 `run` 逐字节一致 |
+| `examples/互操作/转译Python.雅言` | v0.7 新样例：函数、递归、循环与 `引 "math"`，经 `build-python` 转译后输出与 `run` 逐字节一致 |
 | `examples/互操作/工具.js` | 被雅言调用/内联的本地 CommonJS 模块（ES3 兼容，Node 与 cscript 均可加载） |
 
 ## 测试
@@ -240,9 +260,9 @@ yayan/
 python -m unittest discover -s tests
 ```
 
-- **基线**：429 项一致性测试（既有 400 项 + v0.6 新增 29 项，[12-互操作规范-v0.6](./docs/12-互操作规范-v0.6.md) §5），其中 `tests/test_js_bridge.py` 20 项、`tests/test_js_transpile_import.py` 29 项，无 `node`/`cscript` 的环境下依赖 JS 引擎执行的用例按设计跳过。
-- **验收方式**：以 CLI 行为为准——官方样例 `run` 输出与规范中的期望输出**逐字节一致**；`check` 只做词法/语法检查；`build` 产物在 JS 引擎中执行结果与解释器逐字节一致（含 v0.6 内联 `引` 的 `.js`/`.cjs` 模块）。
-- **本仓库实测**：`tests/` 已合入，`python -m unittest discover -s tests` 运行 429 项，通过 429、跳过 0、失败 0（当前环境有 `node`，JS 桥接与转译执行用例实际执行）。
+- **基线**：460 项一致性测试（既有 429 项零回归 + v0.7 新增 31 项，[13-Python转译规范-v0.7](./docs/13-Python转译规范-v0.7.md) §6），其中 `tests/test_js_bridge.py` 20 项、`tests/test_js_transpile_import.py` 29 项、`tests/test_python_transpile.py` 31 项，无 `node`/`cscript` 的环境下依赖 JS 引擎执行的用例按设计跳过。
+- **验收方式**：以 CLI 行为为准——官方样例 `run` 输出与规范中的期望输出**逐字节一致**；`check` 只做词法/语法检查；`build` 产物在 JS 引擎中执行结果与解释器逐字节一致（含 v0.6 内联 `引` 的 `.js`/`.cjs` 模块）；`build-python` 产物的运行输出与解释器逐字节一致（含 v0.7 全部 10 个核心示例与 `转译Python.雅言`）。
+- **本仓库实测**：`tests/` 已合入，`python -m unittest discover -s tests` 运行 460 项，通过 460、跳过 0、失败 0（当前环境有 `node`，JS 桥接与转译执行用例实际执行）。
 
 ## 路线图
 
@@ -254,8 +274,8 @@ python -m unittest discover -s tests
 | 1 | 文档结构化整理（README + `docs/`） | 已完成 |
 | 2 | 目标分层与可行性评估（`docs/05`） | 已完成 |
 | 3 | 澄清关键问题与立项（场景清单、兼容层次） | 部分完成 |
-| 4 | 语言规范与场景规范 v0.1–v0.6（`docs/07`–`docs/12`） | 已完成 |
-| 5 | 原型实现（解释器 + CLI + 15 个示例 + 429 项测试） | 已完成（已合入本仓库） |
+| 4 | 语言规范与场景规范 v0.1–v0.7（`docs/07`–`docs/13`） | 已完成 |
+| 5 | 原型实现（解释器 + CLI + 16 个示例 + 460 项测试） | 已完成（已合入本仓库） |
 | 6 | 可用性验证与迭代（可读性测试、问题清单、规范修订） | 进行中 |
 | 7 | 扩展（标准库、工具链、第二宿主或第二领域） | 进行中 |
 
@@ -263,8 +283,9 @@ python -m unittest discover -s tests
 
 - [x] 补齐仓库内容：上传 `yayan/`、`tests/`、`examples/`，使 README 的快速开始与测试命令可直接复跑。
 - [x] 补齐 `build` 转译 `引` JavaScript 模块（v0.6：`.js`/`.cjs` 内联与模块内本地 `require`）。
+- [x] 补齐 Python 转译后端（v0.7：`build-python` / `yayan.transpile_python` 把核心 `.雅言` 转译为自包含 Python 3.10+ 脚本）。
 - [ ] 继续补齐互操作：TypeScript/ES 模块、npm 与 Node 内置模块引入、模块内动态 `require`。
-- [ ] 转译覆盖：`.网页`/`.视觉` 转译、Python 转译、source map。
+- [ ] 转译覆盖：`.网页`/`.视觉` 转译、Python 目标下的 JS/场景引入、source map。
 - [ ] 细化新增场景后缀（如 `.数据`、`.脚本`）的规则与语义。
 - [ ] 小样本可读性 / 可用性测试，并按反馈迭代规范。
 - [ ] 扩展标准库与工具链，评估第二宿主或第二领域。

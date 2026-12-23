@@ -1,4 +1,4 @@
-"""命令行入口（雅言 v0.6）。"""
+"""命令行入口（雅言 v0.7）。"""
 import os
 import sys
 
@@ -7,6 +7,7 @@ from .lexer import Lexer
 from .parser import Parser
 from .interpreter import Interpreter
 from .transpiler import declarations, transpile
+from .transpiler_py import transpile_python
 from .version import MAJOR_MINOR, VERSION
 
 USAGE = """用法: python -m yayan <命令> [参数]
@@ -15,6 +16,8 @@ USAGE = """用法: python -m yayan <命令> [参数]
   run <文件>            读取、解析并执行程序（支持 .雅言、.网页、.视觉）
   check <文件>          只做词法与语法检查，不执行（支持 .雅言、.网页、.视觉）
   build <文件.雅言>     转译为核心 JavaScript（可选 --out <文件.js>、--dts）
+  build-python <文件.雅言>
+                       转译为 Python 3.10+ 脚本（可选 --out <文件.py>）
   version              打印版本
   --help, -h           打印本用法
 """
@@ -119,6 +122,60 @@ def _cmd_build(args):
     return 0
 
 
+def _cmd_build_python(args):
+    path = None
+    out_path = None
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--out":
+            if i + 1 >= len(args):
+                _stderr("错误[用法] --out 需要输出路径")
+                return 1
+            if out_path is not None:
+                _stderr("错误[用法] 重复指定 --out")
+                return 1
+            out_path = args[i + 1]
+            i += 2
+        elif arg.startswith("-") and arg != "-":
+            _stderr(f"错误[用法] 未知选项：{arg}")
+            return 1
+        elif path is None:
+            path = arg
+            i += 1
+        else:
+            _stderr("错误[用法] 多余参数")
+            return 1
+    if path is None:
+        _stderr("错误[用法] 缺少文件参数：build-python")
+        return 1
+    text, err = _read_source(path)
+    if err is not None:
+        _stderr(err)
+        return 1
+    ext = os.path.splitext(path)[1]
+    if ext != ".雅言":
+        shown = ext if ext else "无后缀"
+        _stderr(f"错误[后缀] build-python 仅支持 .雅言 文件：{shown}")
+        return 1
+    try:
+        py = transpile_python(text, filename=path)
+    except YayanError as exc:
+        _stderr(exc.format())
+        return 1
+    if out_path is None:
+        sys.stdout.write(py)
+        return 0
+    try:
+        with open(out_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(py)
+    except OSError:
+        _stderr(f"错误[用法] 无法写入文件：{out_path}")
+        return 1
+    print(f"已生成：{out_path}")
+    return 0
+
+
 def main(argv=None):
     if argv is None:
         argv = sys.argv[1:]
@@ -142,6 +199,8 @@ def main(argv=None):
         return 0
     if cmd == "build":
         return _cmd_build(argv[1:])
+    if cmd in ("build-python", "build-py"):
+        return _cmd_build_python(argv[1:])
     if cmd in ("run", "check"):
         if len(argv) < 2:
             _stderr(f"错误[用法] 缺少文件参数：{cmd}")

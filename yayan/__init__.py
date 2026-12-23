@@ -1,4 +1,4 @@
-"""雅言（Yayan）v0.6 原型实现。"""
+"""雅言（Yayan）v0.7 原型实现。"""
 from .embed import YayanFunction, YayanModule, load
 from .errors import (
     YayanError,
@@ -10,6 +10,7 @@ from .errors import (
     YayanUsageError,
 )
 from .transpiler import declarations, transpile
+from .transpiler_py import transpile_python
 from .version import VERSION as __version__
 
 __all__ = [
@@ -25,5 +26,6 @@ __all__ = [
     "declarations",
     "load",
     "transpile",
+    "transpile_python",
     "__version__",
 ]
