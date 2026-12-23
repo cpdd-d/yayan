@@ -1,0 +1,102 @@
+"""Python 嵌入：在 Python 中加载并调用雅言程序（v0.3，见 09 §3）。"""
+import os
+
+from .builtins import BuiltinFunction
+from .errors import YayanRuntimeError, YayanSuffixError, YayanUsageError
+from .interpreter import Interpreter, UserFunction
+from .lexer import Lexer
+from .parser import Parser
+from .version import MAJOR_MINOR
+
+_SUFFIXES = {".雅言": None, ".网页": "网页", ".视觉": "视觉"}
+
+
+def _to_python(interp, value):
+    if value is None or type(value) in (int, float, bool):
+        return value
+    if isinstance(value, str):
+        return str(value)
+    if type(value) is list:
+        return [_to_python(interp, item) for item in value]
+    if isinstance(value, (UserFunction, BuiltinFunction)):
+        return YayanFunction(interp, value)
+    return value
+
+
+class YayanFunction:
+    """把雅言的用户函数/内建函数包装成可从 Python 调用的对象。"""
+
+    def __init__(self, interp, fn):
+        self._interp = interp
+        self._fn = fn
+        self.__name__ = fn.name
+
+    def __repr__(self):
+        return f"<雅言函数 {self.__name__}>"
+
+    def __call__(self, *args):
+        converted = [self._interp.from_external(arg) for arg in args]
+        if isinstance(self._fn, UserFunction):
+            expected = len(self._fn.params)
+            if len(converted) != expected:
+                raise YayanRuntimeError(
+                    f"参数数量不符：{self._fn.name} 需要 {expected} 个参数，"
+                    f"实际为 {len(converted)} 个"
+                )
+            result = self._interp.call_user(self._fn, converted, None)
+        else:
+            result = self._fn.invoke(self._interp, converted, None)
+        return _to_python(self._interp, result)
+
+
+class YayanModule:
+    """雅言程序顶层绑定的命名空间视图。"""
+
+    def __init__(self, interp, path):
+        self._interp = interp
+        self._path = path
+
+    def __repr__(self):
+        return f"<雅言模块 {self._path}>"
+
+    def __getattr__(self, name):
+        interp = self._interp
+        if name in interp.global_scope.values:
+            return _to_python(interp, interp.global_scope.values[name].value)
+        raise AttributeError(f"雅言模块没有成员：{name}")
+
+    def __dir__(self):
+        return sorted(self._interp.global_scope.values)
+
+
+def load(path, *, stdout=None):
+    """加载并执行一个雅言源文件，返回顶层绑定命名空间 YayanModule。"""
+    raw_path = os.fspath(path)
+    if not isinstance(raw_path, str):
+        raw_path = os.fsdecode(raw_path)
+    ext = os.path.splitext(raw_path)[1]
+    if ext not in _SUFFIXES:
+        shown = ext if ext else "无后缀"
+        raise YayanSuffixError(
+            f"暂不支持的文件后缀：{shown}；{MAJOR_MINOR} 支持 .雅言、.网页、.视觉"
+        )
+    try:
+        with open(raw_path, "rb") as f:
+            data = f.read()
+    except OSError:
+        raise YayanUsageError(f"找不到文件：{raw_path}") from None
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise YayanUsageError(f"文件不是有效的 UTF-8：{raw_path}") from None
+    program = Parser(
+        Lexer(text, filename=raw_path).tokenize(), filename=raw_path
+    ).parse()
+    interp = Interpreter(filename=raw_path, scenario=_SUFFIXES[ext])
+    if stdout is not None:
+        interp.stdout = stdout
+    try:
+        interp.run(program)
+    except RecursionError:
+        raise YayanRuntimeError("调用嵌套过深", filename=raw_path) from None
+    return YayanModule(interp, raw_path)

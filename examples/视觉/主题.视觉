@@ -1,0 +1,17 @@
+# 主题：同一套雅言语法，后缀 .视觉 输出 CSS
+设 主色 为 "#2b5cff"
+设 底色 为 "#ffffff"
+
+定 着色(名, 色) {
+    式(名, "color", 色)
+}
+
+式("body", "margin", 0, "background", 底色, "font-family", "\"Microsoft YaHei\", sans-serif")
+式(".按钮", "background", 主色, "color", "#ffffff", "padding", "8px 16px", "border-radius", "6px")
+式([".按钮:hover", ".按钮:focus"], "background", "#1e46d6")
+
+凡 名 于 ["title", "text"] {
+    式("." + 名, "color", 主色)
+}
+
+着色(".注释", "#666666")
