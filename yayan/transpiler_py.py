@@ -649,7 +649,7 @@ class _PyCompiler:
             return
         if isinstance(stmt, ImportStmt):
             module = stmt.module
-            if module.endswith(
+            if module.startswith(("node:", "npm:")) or module.endswith(
                 (".js", ".cjs", ".ts", ".mts", ".cts", ".mjs")
             ):
                 self.error(

@@ -32,7 +32,13 @@ from .ast_nodes import (
 )
 from .builtins import BuiltinFunction, make_builtins
 from .errors import YayanRuntimeError
-from .jsbridge import JsBridgeError, JsMemberMissing, JsObject, JsRuntime
+from .jsbridge import (
+    JsBridgeError,
+    JsMemberMissing,
+    JsObject,
+    JsRuntime,
+    detect_typescript_runtime,
+)
 from .lexer import Lexer
 from .parser import Parser
 from .scenario_builtins import HtmlFragment, escape_html, make_scenario_builtins
@@ -82,6 +88,31 @@ class ReturnSignal(Exception):
         self.value = value
 
 
+def _program_uses_typescript(program):
+    """静态检查程序中是否存在 .ts/.mts/.cts 引入，用于预选支持 TS 的 worker。"""
+
+    def walk(stmts):
+        for stmt in stmts:
+            if isinstance(stmt, ImportStmt) and stmt.module.endswith(
+                (".ts", ".mts", ".cts")
+            ):
+                return True
+            if isinstance(stmt, If):
+                if walk(stmt.then_block.stmts):
+                    return True
+                if stmt.else_block is not None and walk(stmt.else_block.stmts):
+                    return True
+            elif isinstance(stmt, (While, For)):
+                if walk(stmt.body.stmts):
+                    return True
+            elif isinstance(stmt, FuncDef):
+                if walk(stmt.body.stmts):
+                    return True
+        return False
+
+    return walk(program.stmts)
+
+
 class Interpreter:
     def __init__(self, filename=None, scenario=None):
         self.filename = filename
@@ -95,8 +126,10 @@ class Interpreter:
         self.global_scope = Scope(parent=self.builtin_scope)
         self.frames = []
         self._js_runtime = None
+        self._program_uses_ts = False
 
     def run(self, program):
+        self._program_uses_ts = _program_uses_typescript(program)
         self.execute_statements(program.stmts, self.global_scope)
 
     def close(self):
@@ -105,20 +138,25 @@ class Interpreter:
         if runtime is not None:
             runtime.close()
 
-    def _get_js_runtime(self):
+    def _get_js_runtime(self, want_ts=False):
         if self._js_runtime is None:
-            self._js_runtime = JsRuntime()
+            self._js_runtime = JsRuntime(enable_ts=want_ts or self._program_uses_ts)
+        elif want_ts and not self._js_runtime.ts_enabled:
+            self._js_runtime.close()
+            self._js_runtime = JsRuntime(enable_ts=True)
         return self._js_runtime
 
-    def _resolve_relative_path(self, name):
-        if os.path.isabs(name):
-            return os.path.normpath(name)
-        base = (
+    def _source_dir(self):
+        return (
             os.path.dirname(os.path.abspath(self.filename))
             if self.filename
             else os.getcwd()
         )
-        return os.path.normpath(os.path.join(base, name))
+
+    def _resolve_relative_path(self, name):
+        if os.path.isabs(name):
+            return os.path.normpath(name)
+        return os.path.normpath(os.path.join(self._source_dir(), name))
 
     def write_line(self, text):
         print(text, file=self.stdout)
@@ -300,6 +338,16 @@ class Interpreter:
 
     def execute_import(self, stmt, scope):
         name = stmt.module
+        if name.startswith("node:"):
+            self.bind_value(
+                scope, stmt.alias, self.import_node_builtin(name, stmt), None, stmt
+            )
+            return
+        if name.startswith("npm:"):
+            self.bind_value(
+                scope, stmt.alias, self.import_npm_package(name, stmt), None, stmt
+            )
+            return
         if name.endswith(".视觉"):
             if self.scenario != "网页":
                 self.runtime(f"仅 .网页 场景可引入 .视觉 文件：{name}", stmt)
@@ -311,10 +359,14 @@ class Interpreter:
             value = self.import_js_module(name, stmt)
             self.bind_value(scope, stmt.alias, value, None, stmt)
             return
-        if name.endswith(".ts") or name.endswith(".mts") or name.endswith(".cts"):
-            self.runtime(f"暂不支持引入 TypeScript 模块：{name}", stmt)
         if name.endswith(".mjs"):
-            self.runtime(f"暂不支持引入 ES 模块：{name}", stmt)
+            value = self.import_es_module(name, stmt)
+            self.bind_value(scope, stmt.alias, value, None, stmt)
+            return
+        if name.endswith((".ts", ".mts", ".cts")):
+            value = self.import_ts_module(name, stmt)
+            self.bind_value(scope, stmt.alias, value, None, stmt)
+            return
         try:
             module = importlib.import_module(name)
         except Exception as exc:
@@ -324,22 +376,95 @@ class Interpreter:
             )
         self.bind_value(scope, stmt.alias, module, None, stmt)
 
-    def import_js_module(self, name, stmt):
-        path = self._resolve_relative_path(name)
+    def _validate_module_file(self, name, path, prefix, stmt):
         try:
             with open(path, "rb") as f:
                 data = f.read()
         except OSError:
-            self.runtime(f"引入 JavaScript 文件失败：找不到文件：{name}", stmt)
+            self.runtime(f"{prefix}找不到文件：{name}", stmt)
         try:
             data.decode("utf-8-sig")
         except UnicodeDecodeError:
-            self.runtime(f"引入 JavaScript 文件失败：文件不是有效的 UTF-8：{name}", stmt)
+            self.runtime(f"{prefix}文件不是有效的 UTF-8：{name}", stmt)
+
+    def import_js_module(self, name, stmt):
+        path = self._resolve_relative_path(name)
+        prefix = "引入 JavaScript 文件失败："
+        self._validate_module_file(name, path, prefix, stmt)
         try:
             runtime = self._get_js_runtime()
             return runtime.load_module(path)
         except JsBridgeError as exc:
-            self.runtime(f"引入 JavaScript 文件失败：{exc}", stmt)
+            self.runtime(f"{prefix}{exc}", stmt)
+
+    def import_es_module(self, name, stmt):
+        path = self._resolve_relative_path(name)
+        prefix = "引入 JavaScript 文件失败："
+        self._validate_module_file(name, path, prefix, stmt)
+        try:
+            runtime = self._get_js_runtime()
+        except JsBridgeError as exc:
+            self.runtime(f"{prefix}{exc}", stmt)
+        if runtime.engine != "node":
+            self.runtime(f"{prefix}cscript 运行时不支持 ES 模块：{name}", stmt)
+        try:
+            return runtime.load_es_module(path)
+        except JsBridgeError as exc:
+            self.runtime(f"{prefix}{exc}", stmt)
+
+    def import_ts_module(self, name, stmt):
+        prefix = "引入 TypeScript 文件失败："
+        ts_kind, _ = detect_typescript_runtime()
+        if ts_kind is None:
+            self.runtime(f"{prefix}缺少 TypeScript 运行时（需要 tsx 或 ts-node）", stmt)
+        path = self._resolve_relative_path(name)
+        self._validate_module_file(name, path, prefix, stmt)
+        try:
+            runtime = self._get_js_runtime(want_ts=True)
+        except JsBridgeError as exc:
+            self.runtime(f"{prefix}{exc}", stmt)
+        if runtime.engine != "node":
+            self.runtime(
+                f"{prefix}cscript 运行时不支持引入 TypeScript 模块：{name}", stmt
+            )
+        try:
+            return runtime.load_ts_module(path)
+        except JsBridgeError as exc:
+            self.runtime(f"{prefix}{exc}", stmt)
+
+    def import_node_builtin(self, name, stmt):
+        prefix = "引入 Node 内置模块失败："
+        builtin = name[len("node:"):]
+        if builtin == "":
+            self.runtime(f"{prefix}缺少内置模块名", stmt)
+        try:
+            runtime = self._get_js_runtime()
+        except JsBridgeError as exc:
+            self.runtime(f"{prefix}{exc}", stmt)
+        if runtime.engine != "node":
+            self.runtime(
+                f"{prefix}cscript 运行时不支持引入 Node 内置模块：{name}", stmt
+            )
+        try:
+            return runtime.load_node_builtin(builtin)
+        except JsBridgeError as exc:
+            self.runtime(f"{prefix}{exc}", stmt)
+
+    def import_npm_package(self, name, stmt):
+        prefix = "引入 npm 包失败："
+        package = name[len("npm:"):]
+        if package == "":
+            self.runtime(f"{prefix}缺少包名", stmt)
+        try:
+            runtime = self._get_js_runtime()
+        except JsBridgeError as exc:
+            self.runtime(f"{prefix}{exc}", stmt)
+        if runtime.engine != "node":
+            self.runtime(f"{prefix}cscript 运行时不支持引入 npm 包：{name}", stmt)
+        try:
+            return runtime.load_npm_package(package, self._source_dir())
+        except JsBridgeError as exc:
+            self.runtime(f"{prefix}{exc}", stmt)
 
     def import_style(self, name, stmt):
         path = self._resolve_relative_path(name)

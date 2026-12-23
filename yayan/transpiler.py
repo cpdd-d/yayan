@@ -929,6 +929,11 @@ class _Compiler:
             return
         if isinstance(stmt, ImportStmt):
             module = stmt.module
+            if module.startswith(("node:", "npm:")):
+                self.error(
+                    f"暂不支持转译：引入 JavaScript/TypeScript 模块（{module}）",
+                    stmt,
+                )
             if module.endswith((".js", ".cjs")):
                 path = self._resolve_module_path(module, self._base_dir)
                 module_id = self._register_module(path, module, stmt)

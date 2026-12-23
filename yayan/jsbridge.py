@@ -28,6 +28,17 @@ def detect_js_engine():
     return (None, None)
 
 
+def detect_typescript_runtime():
+    """探测 TypeScript 运行时：优先 tsx，其次 ts-node。"""
+    tsx = shutil.which("tsx")
+    if tsx:
+        return ("tsx", tsx)
+    ts_node = shutil.which("ts-node")
+    if ts_node:
+        return ("ts-node", ts_node)
+    return (None, None)
+
+
 class JsObject:
     """JavaScript 对象/函数句柄在雅言中的表示（外部对象）。"""
 
@@ -263,6 +274,16 @@ function errorResponse(kind, msg) {
   return "{\"ok\":false,\"kind\":\"" + kind + "\",\"error\":" + jsonString(msg) + "}";
 }
 
+function wrapResult(result) {
+  if (result !== null && typeof result !== "undefined" && typeof result.then === "function") {
+    return result.then(
+      function (v) { return okResponse(v); },
+      function (e) { return errorResponse("error", errText(e)); }
+    );
+  }
+  return okResponse(result);
+}
+
 function handleLine(line) {
   var req;
   try {
@@ -281,6 +302,46 @@ function handleLine(line) {
       return okResponse(loadModuleByPath(req.path));
     } catch (e2) {
       return errorResponse("error", errText(e2));
+    }
+  }
+  if (op === "load_esm") {
+    if (typeof loadEsmByPath !== "function") {
+      return errorResponse("error", "cscript 运行时不支持 ES 模块");
+    }
+    try {
+      return wrapResult(loadEsmByPath(req.path));
+    } catch (e2b) {
+      return errorResponse("error", errText(e2b));
+    }
+  }
+  if (op === "load_ts") {
+    if (typeof loadTsByPath !== "function") {
+      return errorResponse("error", "cscript 运行时不支持引入 TypeScript 模块");
+    }
+    try {
+      return wrapResult(loadTsByPath(req.path));
+    } catch (e2c) {
+      return errorResponse("error", errText(e2c));
+    }
+  }
+  if (op === "load_node") {
+    if (typeof loadNodeByName !== "function") {
+      return errorResponse("error", "cscript 运行时不支持引入 Node 内置模块：" + String(req.name));
+    }
+    try {
+      return wrapResult(loadNodeByName(req.name));
+    } catch (e2d) {
+      return errorResponse("error", errText(e2d));
+    }
+  }
+  if (op === "load_npm") {
+    if (typeof loadNpmByName !== "function") {
+      return errorResponse("error", "cscript 运行时不支持引入 npm 包：" + String(req.name));
+    }
+    try {
+      return wrapResult(loadNpmByName(req.name, req.baseDir));
+    } catch (e2e) {
+      return errorResponse("error", errText(e2e));
     }
   }
   if (op === "get") {
@@ -324,27 +385,118 @@ function handleLine(line) {
 
 _WORKER_NODE_JS = _WORKER_CORE_JS + r'''
 var nodePath = require("path");
+var nodeUrl = require("url");
+var NodeModule = require("module");
+
+function cacheGet(key) {
+  for (var i = 0; i < loadedPaths.length; i++) {
+    if (loadedPaths[i] === key) return { hit: true, value: loadedValues[i] };
+  }
+  return { hit: false, value: undefined };
+}
+
+function cachePut(key, value) {
+  loadedPaths.push(key);
+  loadedValues.push(value);
+}
 
 function loadModuleByPath(p) {
   var resolved = nodePath.resolve(p);
-  for (var i = 0; i < loadedPaths.length; i++) {
-    if (loadedPaths[i] === resolved) return loadedValues[i];
+  var found = cacheGet(resolved);
+  if (found.hit) return found.value;
+  var exported = require(resolved);
+  cachePut(resolved, exported);
+  return exported;
+}
+
+function importFileUrl(resolved) {
+  return import(nodeUrl.pathToFileURL(resolved).href);
+}
+
+function loadEsmByPath(p) {
+  var resolved = nodePath.resolve(p);
+  var found = cacheGet(resolved);
+  if (found.hit) return found.value;
+  return importFileUrl(resolved).then(function (ns) {
+    cachePut(resolved, ns);
+    return ns;
+  });
+}
+
+function loadTsByPath(p) {
+  var resolved = nodePath.resolve(p);
+  var found = cacheGet(resolved);
+  if (found.hit) return found.value;
+  if (/\.mts$/.test(resolved)) {
+    return importFileUrl(resolved).then(function (ns) {
+      cachePut(resolved, ns);
+      return ns;
+    });
   }
   var exported = require(resolved);
-  loadedPaths.push(resolved);
-  loadedValues.push(exported);
+  cachePut(resolved, exported);
   return exported;
+}
+
+function loadNodeByName(name) {
+  try {
+    return require("node:" + name);
+  } catch (e) {
+    if (e && e.code === "ERR_UNKNOWN_BUILTIN_MODULE") {
+      throw new Error("找不到 Node 内置模块：" + name);
+    }
+    throw e;
+  }
+}
+
+var npmRequires = {};
+
+function getNpmRequire(baseDir) {
+  var dir = nodePath.resolve(baseDir);
+  if (!npmRequires[dir]) {
+    npmRequires[dir] = NodeModule.createRequire(
+      nodePath.join(dir, "__yayan_anchor__.cjs")
+    );
+  }
+  return npmRequires[dir];
+}
+
+function loadNpmByName(name, baseDir) {
+  var req = getNpmRequire(baseDir);
+  try {
+    return req(name);
+  } catch (e) {
+    if (
+      e &&
+      e.code === "MODULE_NOT_FOUND" &&
+      typeof e.message === "string" &&
+      e.message.indexOf("'" + name + "'") >= 0
+    ) {
+      throw new Error("找不到包：" + name);
+    }
+    throw e;
+  }
 }
 
 var readlineModule = require("readline");
 var rl = readlineModule.createInterface({ input: process.stdin, terminal: false });
+var pending = Promise.resolve();
+
 rl.on("line", function (line) {
   if (line === "") return;
-  var resp = handleLine(line);
-  process.stdout.write("\n@@YAYAN@@" + resp + "\n");
-  if (closing) {
-    process.exit(0);
-  }
+  pending = pending
+    .then(function () {
+      return Promise.resolve(handleLine(line)).then(function (resp) {
+        process.stdout.write("\n@@YAYAN@@" + resp + "\n");
+        if (closing) {
+          process.exit(0);
+        }
+      });
+    })
+    .catch(function (e) {
+      var resp = errorResponse("error", errText(e));
+      process.stdout.write("\n@@YAYAN@@" + resp + "\n");
+    });
 });
 rl.on("close", function () { process.exit(0); });
 '''
@@ -457,7 +609,7 @@ _SENTINEL = b"@@YAYAN@@"
 class JsRuntime:
     """一个持久运行的 JS worker 进程；同一解释器内复用它以保持模块与对象状态。"""
 
-    def __init__(self, engine=None, exe=None):
+    def __init__(self, engine=None, exe=None, enable_ts=False):
         if engine is None:
             engine, exe = detect_js_engine()
         if engine is None:
@@ -466,11 +618,26 @@ class JsRuntime:
             )
         self._engine = engine
         self._exe = exe
+        self._ts_runtime = None
         self._tmp = tempfile.TemporaryDirectory(prefix="yayan-js-bridge-")
         worker_path = Path(self._tmp.name) / "worker.js"
+        proc_env = None
         if engine == "node":
             worker_path.write_text(_WORKER_NODE_JS, encoding="utf-8")
-            cmd = [exe, str(worker_path)]
+            if enable_ts:
+                ts_kind, ts_exe = detect_typescript_runtime()
+                if ts_kind == "tsx":
+                    self._ts_runtime = (ts_kind, ts_exe)
+                    cmd = [ts_exe, str(worker_path)]
+                elif ts_kind == "ts-node":
+                    self._ts_runtime = (ts_kind, ts_exe)
+                    cmd = [ts_exe, str(worker_path)]
+                    proc_env = os.environ.copy()
+                    proc_env["TS_NODE_TRANSPILE_ONLY"] = "true"
+                else:
+                    cmd = [exe, str(worker_path)]
+            else:
+                cmd = [exe, str(worker_path)]
         else:
             worker_path.write_text(_WORKER_JSCRIPT_JS, encoding="utf-16")
             cmd = [exe, "//nologo", "//E:JScript", str(worker_path)]
@@ -480,12 +647,21 @@ class JsRuntime:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                env=proc_env,
             )
         except OSError as exc:
             self._tmp.cleanup()
             raise JsBridgeError(f"无法启动 JavaScript 运行时：{exc}") from None
         self._wrappers = {}
         self._finalizer = weakref.finalize(self, _terminate_worker, self._proc, self._tmp)
+
+    @property
+    def engine(self):
+        return self._engine
+
+    @property
+    def ts_enabled(self):
+        return self._ts_runtime is not None
 
     def _request(self, payload):
         line = json.dumps(payload, ensure_ascii=True, separators=(",", ":")) + "\n"
@@ -544,6 +720,34 @@ class JsRuntime:
 
     def load_module(self, abs_path):
         wire = self._request({"op": "load", "path": abs_path})
+        return self._decode_value(wire)
+
+    def load_es_module(self, abs_path):
+        if self._engine != "node":
+            raise JsBridgeError("cscript 运行时不支持 ES 模块")
+        wire = self._request({"op": "load_esm", "path": abs_path})
+        return self._decode_value(wire)
+
+    def load_ts_module(self, abs_path):
+        if self._engine != "node":
+            raise JsBridgeError("cscript 运行时不支持引入 TypeScript 模块")
+        if self._ts_runtime is None:
+            raise JsBridgeError("缺少 TypeScript 运行时（需要 tsx 或 ts-node）")
+        wire = self._request({"op": "load_ts", "path": abs_path})
+        return self._decode_value(wire)
+
+    def load_node_builtin(self, name):
+        if self._engine != "node":
+            raise JsBridgeError("cscript 运行时不支持引入 Node 内置模块")
+        wire = self._request({"op": "load_node", "name": name})
+        return self._decode_value(wire)
+
+    def load_npm_package(self, name, base_dir):
+        if self._engine != "node":
+            raise JsBridgeError("cscript 运行时不支持引入 npm 包")
+        wire = self._request(
+            {"op": "load_npm", "name": name, "baseDir": base_dir}
+        )
         return self._decode_value(wire)
 
     def get_member(self, handle, name):

@@ -1,4 +1,4 @@
 """版本号（唯一来源）。"""
 
-VERSION = "0.7.0"
-MAJOR_MINOR = "v0.7"
+VERSION = "0.8.0"
+MAJOR_MINOR = "v0.8"

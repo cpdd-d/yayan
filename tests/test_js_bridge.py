@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """v0.5 JS 模块桥接：雅言解释器引入本地 CommonJS .js/.cjs 模块并调用（规范 11）。"""
+import shutil
 import unittest
 
 from _harness import PROJECT_ROOT, YayanCliMixin, css_rule, program, run_yayan, web_page
@@ -227,32 +228,42 @@ class JsBridgeErrorTests(YayanCliMixin, unittest.TestCase):
                 source = program('引 "工具.js" 为 工', line)
                 self.run_scene_error("主.雅言", source, "运行", keyword)
 
-    def test_ts_and_mjs_suffixes_rejected(self):
-        self.run_scene_error(
+    def test_ts_and_mjs_suffixes(self):
+        self.write_source("模块.mjs", 'export const 值 = "ES";\n')
+        self.run_scene_ok(
             "主.雅言",
-            program('引 "模块.ts" 为 模'),
-            "运行",
-            "暂不支持引入 TypeScript 模块：模块.ts",
-            line=1,
+            program('引 "模块.mjs" 为 模', "言(模.值)"),
+            "ES\n",
         )
-        self.run_scene_error(
-            "主.雅言",
-            program('引 "模块.mts" 为 模'),
-            "运行",
-            "暂不支持引入 TypeScript 模块：模块.mts",
-            line=1,
-        )
-        self.run_scene_error(
-            "主.雅言",
-            program('引 "模块.mjs" 为 模'),
-            "运行",
-            "暂不支持引入 ES 模块：模块.mjs",
-            line=1,
-        )
+        ts_names = ("模块.ts", "模块.mts", "模块.cts")
+        if shutil.which("tsx") is None and shutil.which("ts-node") is None:
+            for name in ts_names:
+                with self.subTest(name=name):
+                    self.run_scene_error(
+                        "主.雅言",
+                        program(f'引 "{name}" 为 模'),
+                        "运行",
+                        "缺少 TypeScript 运行时",
+                        line=1,
+                    )
+        else:
+            self.write_source("模块.ts", "export const 值: number = 7;\n")
+            self.run_scene_ok(
+                "主.雅言",
+                program('引 "模块.ts" 为 模', "言(模.值)"),
+                "7\n",
+            )
 
-    def test_build_rejects_unsupported_js_module_suffixes(self):
+    def test_build_rejects_unsupported_js_modules(self):
         self.require_impl()
-        for name in ("模块.ts", "模块.mts", "模块.cts", "模块.mjs"):
+        for name in (
+            "模块.ts",
+            "模块.mts",
+            "模块.cts",
+            "模块.mjs",
+            "node:path",
+            "npm:某个包",
+        ):
             with self.subTest(name=name):
                 path = self.write_program(program(f'引 "{name}" 为 模', "言(1)"))
                 res = run_yayan("build", str(path))
