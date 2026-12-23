@@ -1,0 +1,617 @@
+"""解释器：作用域、绑定与求值。"""
+import importlib
+import io
+import os
+import sys
+import types
+
+from .ast_nodes import (
+    Binary,
+    BoolLit,
+    Call,
+    Compare,
+    ExprStmt,
+    FloatLit,
+    For,
+    FuncDef,
+    If,
+    ImportStmt,
+    Index,
+    IntLit,
+    ListLit,
+    Logical,
+    Member,
+    Name,
+    NoneLit,
+    Return,
+    StringLit,
+    Unary,
+    UnaryNot,
+    VarDecl,
+    While,
+)
+from .builtins import BuiltinFunction, make_builtins
+from .errors import YayanRuntimeError
+from .jsbridge import JsBridgeError, JsMemberMissing, JsObject, JsRuntime
+from .lexer import Lexer
+from .parser import Parser
+from .scenario_builtins import HtmlFragment, escape_html, make_scenario_builtins
+
+
+class Cell:
+    __slots__ = ("value", "annotation")
+
+    def __init__(self, value, annotation=None):
+        self.value = value
+        self.annotation = annotation
+
+
+class Scope:
+    def __init__(self, parent=None, is_builtin=False):
+        self.parent = parent
+        self.values = {}
+        self.is_builtin = is_builtin
+
+    def lookup(self, name):
+        s = self
+        while s is not None:
+            if name in s.values:
+                return s.values[name]
+            s = s.parent
+        return None
+
+    def find_user(self, name):
+        s = self
+        while s is not None and not s.is_builtin:
+            if name in s.values:
+                return s
+            s = s.parent
+        return None
+
+
+class UserFunction:
+    def __init__(self, name, params, body, closure):
+        self.name = name
+        self.params = params
+        self.body = body
+        self.closure = closure
+
+
+class ReturnSignal(Exception):
+    def __init__(self, value):
+        self.value = value
+
+
+class Interpreter:
+    def __init__(self, filename=None, scenario=None):
+        self.filename = filename
+        self.scenario = scenario
+        self.stdout = sys.stdout
+        self.builtin_scope = Scope(is_builtin=True)
+        for name, fn in make_builtins().items():
+            self.builtin_scope.values[name] = Cell(fn)
+        for name, fn in make_scenario_builtins(scenario).items():
+            self.builtin_scope.values[name] = Cell(fn)
+        self.global_scope = Scope(parent=self.builtin_scope)
+        self.frames = []
+        self._js_runtime = None
+
+    def run(self, program):
+        self.execute_statements(program.stmts, self.global_scope)
+
+    def close(self):
+        runtime = self._js_runtime
+        self._js_runtime = None
+        if runtime is not None:
+            runtime.close()
+
+    def _get_js_runtime(self):
+        if self._js_runtime is None:
+            self._js_runtime = JsRuntime()
+        return self._js_runtime
+
+    def _resolve_relative_path(self, name):
+        if os.path.isabs(name):
+            return os.path.normpath(name)
+        base = (
+            os.path.dirname(os.path.abspath(self.filename))
+            if self.filename
+            else os.getcwd()
+        )
+        return os.path.normpath(os.path.join(base, name))
+
+    def write_line(self, text):
+        print(text, file=self.stdout)
+
+    def write_text(self, text):
+        self.stdout.write(text)
+
+    def runtime(self, message, node=None):
+        if node is not None:
+            raise YayanRuntimeError(message, node.line, node.col, self.filename)
+        raise YayanRuntimeError(message, filename=self.filename)
+
+    def display(self, v):
+        if type(v) is int:
+            return str(v)
+        if type(v) is float:
+            return str(v)
+        if isinstance(v, str):
+            return v
+        if type(v) is bool:
+            return "真" if v else "假"
+        if v is None:
+            return "空"
+        if type(v) is list:
+            return "[" + ", ".join(self.repr_element(e) for e in v) + "]"
+        if isinstance(v, UserFunction):
+            return f"<函数 {v.name}>"
+        if isinstance(v, BuiltinFunction):
+            return f"<内建 {v.name}>"
+        if isinstance(v, types.ModuleType):
+            return f"<模块 {getattr(v, '__name__', '?')}>"
+        return "<外部对象>"
+
+    def repr_element(self, v):
+        if isinstance(v, str):
+            escaped = (
+                v.replace("\\", "\\\\")
+                .replace('"', '\\"')
+                .replace("\n", "\\n")
+                .replace("\t", "\\t")
+                .replace("\r", "\\r")
+            )
+            return '"' + escaped + '"'
+        return self.display(v)
+
+    def type_name(self, v):
+        if type(v) is int:
+            return "int"
+        if type(v) is float:
+            return "float"
+        if isinstance(v, str):
+            return "str"
+        if type(v) is bool:
+            return "bool"
+        if type(v) is list:
+            return "list"
+        if v is None:
+            return "空"
+        if isinstance(v, UserFunction):
+            return "函数"
+        if isinstance(v, BuiltinFunction):
+            return "内建函数"
+        if isinstance(v, types.ModuleType):
+            return "模块"
+        return "外部对象"
+
+    @staticmethod
+    def is_number(v):
+        return type(v) is int or type(v) is float
+
+    def is_external(self, v):
+        if v is None:
+            return False
+        if type(v) in (int, float, bool, list) or isinstance(v, str):
+            return False
+        if isinstance(v, (UserFunction, BuiltinFunction)):
+            return False
+        return True
+
+    def is_ref(self, v):
+        return isinstance(v, (UserFunction, BuiltinFunction)) or self.is_external(v)
+
+    def check_type(self, v, type_name, node):
+        if type_name == "any":
+            return
+        ok = False
+        if type_name == "int":
+            ok = type(v) is int
+        elif type_name == "float":
+            ok = type(v) is float
+        elif type_name == "str":
+            ok = isinstance(v, str)
+        elif type_name == "bool":
+            ok = type(v) is bool
+        elif type_name == "list":
+            ok = type(v) is list
+        elif type_name == "func":
+            ok = isinstance(v, (UserFunction, BuiltinFunction)) or (
+                self.is_external(v) and callable(v)
+            )
+        if not ok:
+            self.runtime(
+                f"类型不符：期望 {type_name}，实际为 {self.type_name(v)}", node
+            )
+
+    def bind_value(self, scope, name, value, annotation, node):
+        target = scope.find_user(name)
+        if target is None:
+            cell = Cell(value)
+            if annotation is not None:
+                self.check_type(value, annotation, node)
+                cell.annotation = annotation
+            scope.values[name] = cell
+            return
+        cell = target.values[name]
+        if cell.annotation is not None:
+            if annotation is not None and annotation != cell.annotation:
+                self.runtime(
+                    f"类型不符：变量「{name}」已标注为 {cell.annotation}，不能改为 {annotation}",
+                    node,
+                )
+            self.check_type(value, cell.annotation, node)
+        else:
+            if annotation is not None:
+                self.check_type(value, annotation, node)
+                cell.annotation = annotation
+        cell.value = value
+
+    def execute_statements(self, stmts, scope):
+        for stmt in stmts:
+            self.execute(stmt, scope)
+
+    def execute(self, stmt, scope):
+        if isinstance(stmt, ExprStmt):
+            self.eval(stmt.expr, scope)
+        elif isinstance(stmt, VarDecl):
+            value = self.eval(stmt.value, scope)
+            self.bind_value(scope, stmt.name, value, stmt.annotation, stmt)
+        elif isinstance(stmt, If):
+            cond = self.eval(stmt.cond, scope)
+            if type(cond) is not bool:
+                self.runtime("条件必须为布尔值", stmt.cond)
+            if cond:
+                self.execute_statements(stmt.then_block.stmts, Scope(parent=scope))
+            elif stmt.else_block is not None:
+                self.execute_statements(stmt.else_block.stmts, Scope(parent=scope))
+        elif isinstance(stmt, While):
+            while True:
+                cond = self.eval(stmt.cond, scope)
+                if type(cond) is not bool:
+                    self.runtime("条件必须为布尔值", stmt.cond)
+                if not cond:
+                    break
+                self.execute_statements(stmt.body.stmts, Scope(parent=scope))
+        elif isinstance(stmt, For):
+            iterable = self.eval(stmt.iterable, scope)
+            if type(iterable) is list:
+                items = iterable
+            elif isinstance(iterable, str):
+                items = list(iterable)
+            else:
+                self.runtime("只能遍历列表或字符串", stmt.iterable)
+            for item in items:
+                iter_scope = Scope(parent=scope)
+                iter_scope.values[stmt.var] = Cell(item)
+                self.execute_statements(stmt.body.stmts, iter_scope)
+        elif isinstance(stmt, FuncDef):
+            fn = UserFunction(stmt.name, stmt.params, stmt.body, scope)
+            self.bind_value(scope, stmt.name, fn, None, stmt)
+        elif isinstance(stmt, Return):
+            if not self.frames:
+                self.runtime("只能在函数内返回", stmt)
+            value = self.eval(stmt.expr, scope) if stmt.expr is not None else None
+            raise ReturnSignal(value)
+        elif isinstance(stmt, ImportStmt):
+            self.execute_import(stmt, scope)
+        else:
+            self.runtime("内部错误：未知语句", stmt)
+
+    def execute_import(self, stmt, scope):
+        name = stmt.module
+        if name.endswith(".视觉"):
+            if self.scenario != "网页":
+                self.runtime(f"仅 .网页 场景可引入 .视觉 文件：{name}", stmt)
+            self.bind_value(scope, stmt.alias, self.import_style(name, stmt), None, stmt)
+            return
+        if name.endswith(".网页"):
+            self.runtime(f"暂不支持引入 .网页 文件：{name}", stmt)
+        if name.endswith((".js", ".cjs")):
+            value = self.import_js_module(name, stmt)
+            self.bind_value(scope, stmt.alias, value, None, stmt)
+            return
+        if name.endswith(".ts") or name.endswith(".mts") or name.endswith(".cts"):
+            self.runtime(f"暂不支持引入 TypeScript 模块：{name}", stmt)
+        if name.endswith(".mjs"):
+            self.runtime(f"暂不支持引入 ES 模块：{name}", stmt)
+        try:
+            module = importlib.import_module(name)
+        except Exception as exc:
+            raise YayanRuntimeError(
+                f"引入模块失败：{name}（{exc}）",
+                filename=self.filename,
+            )
+        self.bind_value(scope, stmt.alias, module, None, stmt)
+
+    def import_js_module(self, name, stmt):
+        path = self._resolve_relative_path(name)
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            self.runtime(f"引入 JavaScript 文件失败：找不到文件：{name}", stmt)
+        try:
+            data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            self.runtime(f"引入 JavaScript 文件失败：文件不是有效的 UTF-8：{name}", stmt)
+        try:
+            runtime = self._get_js_runtime()
+            return runtime.load_module(path)
+        except JsBridgeError as exc:
+            self.runtime(f"引入 JavaScript 文件失败：{exc}", stmt)
+
+    def import_style(self, name, stmt):
+        path = self._resolve_relative_path(name)
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            self.runtime(f"引入样式文件失败：找不到文件：{name}", stmt)
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            self.runtime(f"引入样式文件失败：文件不是有效的 UTF-8：{name}", stmt)
+        tokens = Lexer(text, filename=path).tokenize()
+        program = Parser(tokens, filename=path).parse()
+        buffer = io.StringIO()
+        child = Interpreter(filename=path, scenario="视觉")
+        child.stdout = buffer
+        try:
+            child.run(program)
+        except RecursionError:
+            raise YayanRuntimeError("调用嵌套过深", filename=path)
+        return buffer.getvalue()
+
+    def eval(self, node, scope):
+        if isinstance(node, IntLit):
+            return node.value
+        if isinstance(node, FloatLit):
+            return node.value
+        if isinstance(node, StringLit):
+            return node.value
+        if isinstance(node, BoolLit):
+            return node.value
+        if isinstance(node, NoneLit):
+            return None
+        if isinstance(node, Name):
+            cell = scope.lookup(node.name)
+            if cell is None:
+                self.runtime(f"未定义的名字：{node.name}", node)
+            return cell.value
+        if isinstance(node, ListLit):
+            return [self.eval(e, scope) for e in node.elements]
+        if isinstance(node, Unary):
+            v = self.eval(node.operand, scope)
+            if not self.is_number(v):
+                self.runtime(
+                    f"类型不符：一元 - 不支持 {self.type_name(v)}", node.operand
+                )
+            return -v
+        if isinstance(node, UnaryNot):
+            v = self.eval(node.operand, scope)
+            if type(v) is not bool:
+                self.runtime("必须为布尔值：非 的操作数必须为布尔值", node.operand)
+            return not v
+        if isinstance(node, Binary):
+            return self.eval_binary(node, scope)
+        if isinstance(node, Logical):
+            return self.eval_logical(node, scope)
+        if isinstance(node, Compare):
+            return self.eval_compare(node, scope)
+        if isinstance(node, Call):
+            return self.eval_call(node, scope)
+        if isinstance(node, Index):
+            return self.eval_index(node, scope)
+        if isinstance(node, Member):
+            return self.eval_member(node, scope)
+        self.runtime("内部错误：未知表达式", node)
+
+    def eval_binary(self, node, scope):
+        left = self.eval(node.left, scope)
+        right = self.eval(node.right, scope)
+        op = node.op
+        if op == "PLUS":
+            if self.is_number(left) and self.is_number(right):
+                return left + right
+            if isinstance(left, str) and isinstance(right, str):
+                if isinstance(left, HtmlFragment) or isinstance(right, HtmlFragment):
+                    parts = [
+                        str(p) if isinstance(p, HtmlFragment) else escape_html(str(p))
+                        for p in (left, right)
+                    ]
+                    return HtmlFragment("".join(parts))
+                return left + right
+            if type(left) is list and type(right) is list:
+                return left + right
+            self.runtime(
+                f"类型不符：+ 不支持 {self.type_name(left)} 与 {self.type_name(right)}", node
+            )
+        if op == "MINUS":
+            if self.is_number(left) and self.is_number(right):
+                return left - right
+            self.runtime(
+                f"类型不符：- 不支持 {self.type_name(left)} 与 {self.type_name(right)}", node
+            )
+        if op == "STAR":
+            if self.is_number(left) and self.is_number(right):
+                return left * right
+            self.runtime(
+                f"类型不符：* 不支持 {self.type_name(left)} 与 {self.type_name(right)}", node
+            )
+        if op == "SLASH":
+            if self.is_number(left) and self.is_number(right):
+                if right == 0:
+                    self.runtime("除数不得为零", node)
+                return left / right
+            self.runtime(
+                f"类型不符：/ 不支持 {self.type_name(left)} 与 {self.type_name(right)}", node
+            )
+        if op == "PERCENT":
+            if self.is_number(left) and self.is_number(right):
+                if right == 0:
+                    self.runtime("除数不得为零", node)
+                return left % right
+            self.runtime(
+                f"类型不符：% 不支持 {self.type_name(left)} 与 {self.type_name(right)}", node
+            )
+        self.runtime(f"内部错误：未知运算符 {op}", node)
+
+    def eval_logical(self, node, scope):
+        left = self.eval(node.left, scope)
+        if type(left) is not bool:
+            self.runtime("必须为布尔值", node.left)
+        if node.op == "且":
+            if not left:
+                return False
+        else:
+            if left:
+                return True
+        right = self.eval(node.right, scope)
+        if type(right) is not bool:
+            self.runtime("必须为布尔值", node.right)
+        return right
+
+    def eval_compare(self, node, scope):
+        left = self.eval(node.left, scope)
+        right = self.eval(node.right, scope)
+        op = node.op
+        if op in ("LT", "LE", "GT", "GE"):
+            if self.is_number(left) and self.is_number(right):
+                if op == "LT":
+                    return left < right
+                if op == "LE":
+                    return left <= right
+                if op == "GT":
+                    return left > right
+                return left >= right
+            if isinstance(left, str) and isinstance(right, str):
+                if op == "LT":
+                    return left < right
+                if op == "LE":
+                    return left <= right
+                if op == "GT":
+                    return left > right
+                return left >= right
+            self.runtime(
+                f"类型不符：{op} 不支持 {self.type_name(left)} 与 {self.type_name(right)}",
+                node,
+            )
+        if op == "EQ":
+            return self.values_equal(left, right)
+        if op == "NE":
+            return not self.values_equal(left, right)
+        self.runtime(f"内部错误：未知比较 {op}", node)
+
+    def values_equal(self, a, b):
+        if self.is_number(a) and self.is_number(b):
+            return a == b
+        if type(a) is bool and type(b) is bool:
+            return a == b
+        if isinstance(a, str) and isinstance(b, str):
+            return a == b
+        if a is None and b is None:
+            return True
+        if type(a) is list and type(b) is list:
+            if len(a) != len(b):
+                return False
+            for x, y in zip(a, b):
+                if not self.values_equal(x, y):
+                    return False
+            return True
+        if self.is_ref(a) or self.is_ref(b):
+            return a is b
+        return False
+
+    def eval_call(self, node, scope):
+        callee = self.eval(node.callee, scope)
+        args = [self.eval(a, scope) for a in node.args]
+        if isinstance(callee, UserFunction):
+            if len(args) != len(callee.params):
+                self.runtime("参数数量不符", node)
+            return self.call_user(callee, args, node)
+        if isinstance(callee, BuiltinFunction):
+            return callee.invoke(self, args, node)
+        if callable(callee) and self.is_external(callee):
+            converted = [self.to_external_arg(a, node) for a in args]
+            try:
+                result = callee(*converted)
+            except Exception as exc:
+                self.runtime(f"外部调用失败：{exc}", node)
+            return self.from_external(result)
+        self.runtime(f"类型不符：{self.type_name(callee)} 不可调用", node)
+
+    def call_user(self, fn, args, node):
+        scope = Scope(parent=fn.closure)
+        for name, value in zip(fn.params, args):
+            scope.values[name] = Cell(value)
+        self.frames.append(fn.name)
+        try:
+            try:
+                self.execute_statements(fn.body.stmts, scope)
+            except RecursionError:
+                if node is None:
+                    raise YayanRuntimeError("调用嵌套过深", filename=self.filename)
+                raise YayanRuntimeError(
+                    "调用嵌套过深", node.line, node.col, self.filename
+                )
+            return None
+        except ReturnSignal as sig:
+            return sig.value
+        finally:
+            self.frames.pop()
+
+    def to_external_arg(self, v, node):
+        if type(v) is int or type(v) is float or type(v) is bool or isinstance(v, str):
+            return v
+        if v is None:
+            return v
+        if type(v) is list:
+            return [self.to_external_arg(e, node) for e in v]
+        self.runtime(f"类型不符：不能把 {self.type_name(v)} 传给外部函数", node)
+
+    def from_external(self, v):
+        if v is None:
+            return None
+        if type(v) in (int, float, bool) or isinstance(v, str):
+            return v
+        if type(v) is list:
+            return [self.from_external(e) for e in v]
+        return v
+
+    def eval_index(self, node, scope):
+        obj = self.eval(node.obj, scope)
+        idx = self.eval(node.index, scope)
+        if type(obj) is list or isinstance(obj, str):
+            if type(idx) is not int:
+                self.runtime(
+                    f"类型不符：索引必须是 int，实际为 {self.type_name(idx)}", node.index
+                )
+            try:
+                return obj[idx]
+            except IndexError:
+                self.runtime("索引越界", node)
+        self.runtime(
+            f"类型不符：只能对列表或字符串索引，实际为 {self.type_name(obj)}", node
+        )
+
+    def eval_member(self, node, scope):
+        obj = self.eval(node.obj, scope)
+        if (
+            type(obj) in (int, float, bool, list)
+            or isinstance(obj, str)
+            or obj is None
+            or isinstance(obj, (UserFunction, BuiltinFunction))
+        ):
+            self.runtime("仅引入的外部对象支持成员访问", node)
+        if isinstance(obj, JsObject):
+            try:
+                return obj._js_get(node.name)
+            except JsMemberMissing:
+                self.runtime("外部对象无成员", node)
+            except JsBridgeError as exc:
+                self.runtime(str(exc), node)
+        try:
+            return getattr(obj, node.name)
+        except AttributeError:
+            self.runtime("外部对象无成员", node)

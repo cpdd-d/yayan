@@ -1,0 +1,361 @@
+"""递归下降语法分析器。"""
+from .ast_nodes import (
+    Binary,
+    Block,
+    BoolLit,
+    Call,
+    Compare,
+    ExprStmt,
+    FloatLit,
+    For,
+    FuncDef,
+    If,
+    ImportStmt,
+    Index,
+    IntLit,
+    ListLit,
+    Logical,
+    Member,
+    Name,
+    NoneLit,
+    Program,
+    Return,
+    StringLit,
+    Unary,
+    UnaryNot,
+    VarDecl,
+    While,
+)
+from .errors import YayanSyntaxError
+
+
+TYPE_NAMES = {"int", "float", "str", "bool", "list", "func", "any"}
+
+
+class Parser:
+    def __init__(self, tokens, filename=None):
+        self.tokens = tokens
+        self.pos = 0
+        self.filename = filename
+        self._compound = False
+
+    def peek(self, k=0):
+        idx = self.pos + k
+        if idx >= len(self.tokens):
+            return self.tokens[-1]
+        return self.tokens[idx]
+
+    def advance(self):
+        t = self.tokens[self.pos]
+        if self.pos < len(self.tokens) - 1:
+            self.pos += 1
+        return t
+
+    def at_end(self):
+        return self.peek().kind == "EOF"
+
+    def error(self, message, token=None):
+        t = token if token is not None else self.peek()
+        raise YayanSyntaxError(message, t.line, t.col, self.filename)
+
+    def skip_seps(self):
+        while self.peek().kind in ("NEWLINE", "SEMI"):
+            self.advance()
+
+    def expect(self, kind, what):
+        t = self.peek()
+        if t.kind == kind:
+            return self.advance()
+        self.error(f"期望 {what}，实际为「{t.describe()}」")
+
+    def expect_ident(self, what="标识符"):
+        t = self.peek()
+        if t.kind == "IDENT":
+            self.advance()
+            return t.value
+        self.error(f"期望 {what}，实际为「{t.describe()}」")
+
+    def parse(self):
+        self.skip_seps()
+        stmts = []
+        while not self.at_end():
+            stmts.append(self.parse_statement())
+            self.finish_statement()
+        return Program(stmts)
+
+    def parse_block(self):
+        t = self.expect("LBRACE", "「{」")
+        self.skip_seps()
+        stmts = []
+        while True:
+            if self.peek().kind == "RBRACE":
+                self.advance()
+                break
+            if self.at_end():
+                self.error("期望「}」")
+            stmts.append(self.parse_statement())
+            self.finish_statement()
+            self.skip_seps()
+        return Block(stmts, t.line, t.col)
+
+    def parse_statement(self):
+        kind = self.peek().kind
+        if kind == "设":
+            stmt = self.parse_var_decl()
+        elif kind == "若":
+            stmt = self.parse_if()
+        elif kind == "当":
+            stmt = self.parse_while()
+        elif kind == "凡":
+            stmt = self.parse_for()
+        elif kind == "定":
+            stmt = self.parse_func_def()
+        elif kind == "返":
+            stmt = self.parse_return()
+        elif kind == "引":
+            stmt = self.parse_import()
+        else:
+            stmt = self.parse_expr_stmt()
+        self._compound = kind in ("若", "当", "凡", "定")
+        return stmt
+
+    def finish_statement(self):
+        t = self.peek()
+        if t.kind in ("NEWLINE", "SEMI"):
+            self.skip_seps()
+            return
+        if t.kind in ("RBRACE", "EOF"):
+            return
+        if self._compound:
+            return
+        self.error(f"期望 语句结束（换行或 ;），实际为「{t.describe()}」")
+
+    def parse_var_decl(self):
+        t = self.advance()
+        name = self.expect_ident("标识符")
+        annotation = None
+        if self.peek().kind == "COLON":
+            self.advance()
+            tt = self.peek()
+            if tt.kind == "IDENT" and tt.value in TYPE_NAMES:
+                annotation = tt.value
+                self.advance()
+            else:
+                self.error(f"未知类型名：{tt.describe()}", tt)
+        self.expect("为", "「为」")
+        value = self.parse_expr()
+        return VarDecl(name, annotation, value, t.line, t.col)
+
+    def parse_if(self):
+        t = self.advance()
+        cond = self.parse_expr()
+        then_block = self.parse_block()
+        else_block = None
+        mark = self.pos
+        while self.peek().kind == "NEWLINE":
+            self.advance()
+        if self.peek().kind == "否则":
+            self.advance()
+            else_block = self.parse_block()
+        else:
+            self.pos = mark
+        return If(cond, then_block, else_block, t.line, t.col)
+
+    def parse_while(self):
+        t = self.advance()
+        cond = self.parse_expr()
+        body = self.parse_block()
+        return While(cond, body, t.line, t.col)
+
+    def parse_for(self):
+        t = self.advance()
+        var = self.expect_ident("循环变量名")
+        self.expect("于", "「于」")
+        iterable = self.parse_expr()
+        body = self.parse_block()
+        return For(var, iterable, body, t.line, t.col)
+
+    def parse_func_def(self):
+        t = self.advance()
+        name = self.expect_ident("函数名")
+        self.expect("LPAREN", "「(」")
+        params = []
+        if self.peek().kind == "IDENT":
+            params.append(self.advance().value)
+            while self.peek().kind == "COMMA":
+                self.advance()
+                if self.peek().kind != "IDENT":
+                    self.error("期望 参数名（函数形参列表不允许末尾逗号）")
+                params.append(self.advance().value)
+        self.expect("RPAREN", "「)」")
+        seen = set()
+        for p in params:
+            if p in seen:
+                self.error(f"参数名重复：{p}", t)
+            seen.add(p)
+        body = self.parse_block()
+        return FuncDef(name, params, body, t.line, t.col)
+
+    def parse_return(self):
+        t = self.advance()
+        if self.peek().kind in ("NEWLINE", "SEMI", "RBRACE", "EOF"):
+            return Return(None, t.line, t.col)
+        expr = self.parse_expr()
+        return Return(expr, t.line, t.col)
+
+    def parse_import(self):
+        t = self.advance()
+        mod_tok = self.peek()
+        if mod_tok.kind != "STRING":
+            self.error("期望 字符串模块名", mod_tok)
+        self.advance()
+        self.expect("为", "「为」")
+        alias = self.expect_ident("标识符")
+        return ImportStmt(mod_tok.value, alias, t.line, t.col)
+
+    def parse_expr_stmt(self):
+        t = self.peek()
+        expr = self.parse_expr()
+        if isinstance(expr, Name):
+            self.error(
+                f"期望 赋值、调用或其它语句；裸名字「{expr.name}」不是有效语句", t
+            )
+        return ExprStmt(expr, t.line, t.col)
+
+    def parse_expr(self):
+        return self.parse_or()
+
+    def parse_or(self):
+        left = self.parse_and()
+        while self.peek().kind == "或":
+            t = self.advance()
+            right = self.parse_and()
+            left = Logical("或", left, right, t.line, t.col)
+        return left
+
+    def parse_and(self):
+        left = self.parse_not()
+        while self.peek().kind == "且":
+            t = self.advance()
+            right = self.parse_not()
+            left = Logical("且", left, right, t.line, t.col)
+        return left
+
+    def parse_not(self):
+        if self.peek().kind == "非":
+            t = self.advance()
+            operand = self.parse_not()
+            return UnaryNot(operand, t.line, t.col)
+        return self.parse_comparison()
+
+    def parse_comparison(self):
+        left = self.parse_additive()
+        while self.peek().kind in ("EQ", "NE", "LT", "LE", "GT", "GE"):
+            op = self.advance()
+            right = self.parse_additive()
+            left = Compare(op.kind, left, right, op.line, op.col)
+        return left
+
+    def parse_additive(self):
+        left = self.parse_multiplicative()
+        while self.peek().kind in ("PLUS", "MINUS"):
+            op = self.advance()
+            right = self.parse_multiplicative()
+            left = Binary(op.kind, left, right, op.line, op.col)
+        return left
+
+    def parse_multiplicative(self):
+        left = self.parse_unary()
+        while self.peek().kind in ("STAR", "SLASH", "PERCENT"):
+            op = self.advance()
+            right = self.parse_unary()
+            left = Binary(op.kind, left, right, op.line, op.col)
+        return left
+
+    def parse_unary(self):
+        if self.peek().kind == "MINUS":
+            t = self.advance()
+            operand = self.parse_unary()
+            return Unary("-", operand, t.line, t.col)
+        return self.parse_postfix()
+
+    def parse_postfix(self):
+        node = self.parse_primary()
+        while True:
+            kind = self.peek().kind
+            if kind == "LPAREN":
+                self.advance()
+                args = self.parse_arg_list()
+                node = Call(node, args, node.line, node.col)
+            elif kind == "LBRACKET":
+                self.advance()
+                idx = self.parse_expr()
+                self.expect("RBRACKET", "「]」")
+                node = Index(node, idx, node.line, node.col)
+            elif kind == "DOT":
+                self.advance()
+                member = self.expect_ident("成员名")
+                node = Member(node, member, node.line, node.col)
+            else:
+                break
+        return node
+
+    def parse_arg_list(self):
+        args = []
+        if self.peek().kind == "RPAREN":
+            self.advance()
+            return args
+        args.append(self.parse_expr())
+        while self.peek().kind == "COMMA":
+            self.advance()
+            if self.peek().kind == "RPAREN":
+                break
+            args.append(self.parse_expr())
+        self.expect("RPAREN", "「)」")
+        return args
+
+    def parse_primary(self):
+        t = self.peek()
+        kind = t.kind
+        if kind == "INT":
+            self.advance()
+            return IntLit(int(t.value), t.line, t.col)
+        if kind == "FLOAT":
+            self.advance()
+            return FloatLit(float(t.value), t.line, t.col)
+        if kind == "STRING":
+            self.advance()
+            return StringLit(t.value, t.line, t.col)
+        if kind == "真":
+            self.advance()
+            return BoolLit(True, t.line, t.col)
+        if kind == "假":
+            self.advance()
+            return BoolLit(False, t.line, t.col)
+        if kind == "空":
+            self.advance()
+            return NoneLit(t.line, t.col)
+        if kind == "IDENT":
+            self.advance()
+            return Name(t.value, t.line, t.col)
+        if kind == "LPAREN":
+            self.advance()
+            expr = self.parse_expr()
+            self.expect("RPAREN", "「)」")
+            return expr
+        if kind == "LBRACKET":
+            return self.parse_list_literal()
+        self.error(f"期望 表达式，实际为「{t.describe()}」")
+
+    def parse_list_literal(self):
+        t = self.expect("LBRACKET", "「[」")
+        elements = []
+        if self.peek().kind != "RBRACKET":
+            elements.append(self.parse_expr())
+            while self.peek().kind == "COMMA":
+                self.advance()
+                if self.peek().kind == "RBRACKET":
+                    break
+                elements.append(self.parse_expr())
+        self.expect("RBRACKET", "「]」")
+        return ListLit(elements, t.line, t.col)
