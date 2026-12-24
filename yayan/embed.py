@@ -6,7 +6,7 @@ from .errors import YayanRuntimeError, YayanSuffixError, YayanUsageError
 from .interpreter import Interpreter, UserFunction
 from .lexer import Lexer
 from .parser import Parser
-from .script import ScriptContext, build_read_scopes
+from .script import ScriptContext, build_read_scopes, build_write_scopes
 from .values import YayanDict
 from .version import MAJOR_MINOR
 from .visual import prepare_scenario_program
@@ -85,12 +85,13 @@ class YayanModule:
 def _build_script_context(raw_path, permissions):
     base_dir = os.path.realpath(os.path.dirname(os.path.abspath(raw_path)))
     raw_scopes = []
+    raw_write_scopes = []
     script_args = []
     if permissions is not None:
         if not isinstance(permissions, dict):
             raise YayanUsageError("permissions 必须是字典")
         for key in permissions:
-            if key not in ("read", "args"):
+            if key not in ("read", "write", "args"):
                 raise YayanUsageError(f"暂不支持的权限：{key}")
         read_perm = permissions.get("read", [])
         if isinstance(read_perm, str):
@@ -101,6 +102,15 @@ def _build_script_context(raw_path, permissions):
             if not isinstance(item, str):
                 raise YayanUsageError("权限 read 必须是字符串列表")
             raw_scopes.append(item)
+        write_perm = permissions.get("write", [])
+        if isinstance(write_perm, str):
+            write_perm = [write_perm]
+        if not isinstance(write_perm, (list, tuple)):
+            raise YayanUsageError("权限 write 必须是字符串列表")
+        for item in write_perm:
+            if not isinstance(item, str):
+                raise YayanUsageError("权限 write 必须是字符串列表")
+            raw_write_scopes.append(item)
         args_perm = permissions.get("args", [])
         if not isinstance(args_perm, (list, tuple)) or not all(
             isinstance(item, str) for item in args_perm
@@ -108,7 +118,13 @@ def _build_script_context(raw_path, permissions):
             raise YayanUsageError("权限 args 必须是字符串列表")
         script_args = list(args_perm)
     scopes = build_read_scopes(base_dir, raw_scopes)
-    return ScriptContext(base_dir, args=script_args, read_scopes=scopes)
+    write_scopes = build_write_scopes(base_dir, raw_write_scopes)
+    return ScriptContext(
+        base_dir,
+        args=script_args,
+        read_scopes=scopes,
+        write_scopes=write_scopes,
+    )
 
 
 def load(path, *, stdout=None, stderr=None, permissions=None):

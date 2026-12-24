@@ -1,4 +1,4 @@
-"""命令行入口（雅言 v0.13）。"""
+"""命令行入口（雅言 v0.14）。"""
 import os
 import sys
 
@@ -6,7 +6,7 @@ from .errors import YayanError, YayanExit
 from .lexer import Lexer
 from .parser import Parser
 from .interpreter import Interpreter
-from .script import ScriptContext, build_read_scopes
+from .script import ScriptContext, build_read_scopes, build_write_scopes
 from .transpiler import declarations, transpile
 from .transpiler_py import transpile_python
 from .version import MAJOR_MINOR, VERSION
@@ -16,8 +16,8 @@ USAGE = """用法: python -m yayan <命令> [参数]
 
 命令:
   run <文件>            读取、解析并执行程序（支持 .雅言、.网页、.视觉、.数据、.脚本）
-  run <文件.脚本> [--allow-read[=<范围>]]... [-- 参数...]
-                       运行 .脚本（默认拒绝读取；可重复 --allow-read 授权范围）
+  run <文件.脚本> [--allow-read[=<范围>]]... [--allow-write[=<范围>]]... [-- 参数...]
+                       运行 .脚本（默认拒绝读写；可重复 --allow-read / --allow-write 授权范围）
   check <文件>          只做词法与语法检查，不执行（支持 .雅言、.网页、.视觉、.数据、.脚本）
   build <文件.雅言>     转译为核心 JavaScript（可选 --out <文件.js>、--dts）
   build-python <文件.雅言>
@@ -192,7 +192,10 @@ def _looks_like_script_run(args):
         if not (arg.startswith("-") and arg != "-") and arg.endswith(".脚本"):
             return True
     if before and all(
-        arg == "--allow-read" or arg.startswith("--allow-read=")
+        arg == "--allow-read"
+        or arg.startswith("--allow-read=")
+        or arg == "--allow-write"
+        or arg.startswith("--allow-write=")
         for arg in before
     ):
         return True
@@ -210,6 +213,7 @@ def _looks_like_script_check(args):
 def _cmd_script_run(args):
     path = None
     raw_scopes = []
+    raw_write_scopes = []
     script_args = []
     i = 0
     while i < len(args):
@@ -225,6 +229,14 @@ def _cmd_script_run(args):
                 _stderr("错误[用法] --allow-read 需要值")
                 return 1
             raw_scopes.append(value)
+        elif arg == "--allow-write":
+            raw_write_scopes.append(".")
+        elif arg.startswith("--allow-write="):
+            value = arg[len("--allow-write=") :]
+            if value == "":
+                _stderr("错误[用法] --allow-write 需要值")
+                return 1
+            raw_write_scopes.append(value)
         elif arg.startswith("-") and arg != "-":
             _stderr(f"错误[用法] 未知选项：{arg}")
             return 1
@@ -248,6 +260,7 @@ def _cmd_script_run(args):
     base_dir = os.path.realpath(os.path.dirname(os.path.abspath(path)))
     try:
         scopes = build_read_scopes(base_dir, raw_scopes)
+        write_scopes = build_write_scopes(base_dir, raw_write_scopes)
     except YayanError as exc:
         _stderr(exc.format())
         return 1
@@ -258,7 +271,12 @@ def _cmd_script_run(args):
     except YayanError as exc:
         _stderr(exc.format())
         return 1
-    context = ScriptContext(base_dir, args=script_args, read_scopes=scopes)
+    context = ScriptContext(
+        base_dir,
+        args=script_args,
+        read_scopes=scopes,
+        write_scopes=write_scopes,
+    )
     interp = Interpreter(
         filename=path, scenario="脚本", script_context=context
     )

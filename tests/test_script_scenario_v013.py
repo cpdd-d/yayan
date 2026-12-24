@@ -135,10 +135,10 @@ class ScriptCliMixin(YayanCliMixin):
 
 
 class VersionHelpAndSuffixTests(ScriptCliMixin, unittest.TestCase):
-    def test_version_is_0_13_0(self):
+    def test_version_is_0_14_0(self):
         self.require_impl()
         res = self.run_cli("version")
-        self.assert_ok(res, "雅言 v0.13.0\n")
+        self.assert_ok(res, "雅言 v0.14.0\n")
 
     def test_help_lists_script_suffix_and_options(self):
         self.require_impl()
@@ -157,7 +157,7 @@ class VersionHelpAndSuffixTests(ScriptCliMixin, unittest.TestCase):
                     res,
                     "后缀",
                     "暂不支持的文件后缀",
-                    "v0.13 支持 .雅言、.网页、.视觉、.数据、.脚本",
+                    "v0.14 支持 .雅言、.网页、.视觉、.数据、.脚本",
                 )
 
     def test_build_and_build_python_reject_script_suffix(self):
@@ -579,7 +579,7 @@ class OptionAndScopeErrorTests(ScriptCliMixin, unittest.TestCase):
     def test_unknown_options_and_extra_args(self):
         path = self.write_source("程序.脚本", program('言("不该执行")'))
         usage_cases = [
-            (("run", str(path), "--allow-write"), "未知选项：--allow-write"),
+            (("run", str(path), "--allow-exec=python"), "未知选项：--allow-exec=python"),
             (("run", str(path), "--cwd=."), "未知选项：--cwd=."),
             (("run", str(path), "--foo"), "未知选项：--foo"),
             (("run", str(path), "--allow-read="), "--allow-read 需要值"),
@@ -756,8 +756,10 @@ class OfficialScriptExampleTests(ScriptCliMixin, unittest.TestCase):
         expected = {
             "问候.脚本",
             "日志统计.脚本",
+            "生成清单.脚本",
             "样例/日志.txt",
             "样例/说明.txt",
+            "输出/说明.txt",
         }
         actual = {
             p.relative_to(SCRIPT_EXAMPLES).as_posix()
@@ -846,9 +848,9 @@ class EmbedScriptTests(ScriptCliMixin, unittest.TestCase):
         code = program(
             "import sys, yayan",
             "try:",
-            "    yayan.load(sys.argv[1], permissions={'write': ['.']})",
+            "    yayan.load(sys.argv[1], permissions={'exec': ['.']})",
             "except yayan.YayanUsageError as exc:",
-            "    assert '暂不支持的权限：write' in exc.format(), exc.format()",
+            "    assert '暂不支持的权限：exec' in exc.format(), exc.format()",
             "    print('OK')",
             "else:",
             "    raise AssertionError('应当抛出 YayanUsageError')",

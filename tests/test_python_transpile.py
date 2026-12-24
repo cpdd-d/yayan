@@ -39,7 +39,7 @@ EXAMPLE_SOURCE = program(
     '言("下取整 =", 算.floor(3.9))',
 )
 EXAMPLE_OUTPUT = program("5! = 120", "平方和 = 14", "下取整 = 3")
-PY_HEADER = "# 本文件由雅言 v0.13.0 转译生成。\n"
+PY_HEADER = "# 本文件由雅言 v0.14.0 转译生成。\n"
 
 CORE_EXAMPLES = [
     "你好.雅言",
@@ -270,7 +270,7 @@ class PythonApiTests(YayanCliMixin, unittest.TestCase):
 
     def test_package_exports_and_version(self):
         self.assertTrue(hasattr(yayan, "transpile_python"))
-        self.assertEqual(yayan.__version__, "0.13.0")
+        self.assertEqual(yayan.__version__, "0.14.0")
         self.assertIn("transpile_python", yayan.__all__)
 
     def test_empty_program_transpiles_and_runs_silently(self):
