@@ -1,0 +1,105 @@
+{
+  "schema": 1,
+  "language_version": "0.9.0",
+  "baseline_commit": "128587a",
+  "description": "H1 可读性测试 6 组 A/B 对照任务清单（A=雅言版，B=对照版）；路径相对 h1/ 目录。",
+  "tasks": [
+    {
+      "id": "T1",
+      "title": "意图解释",
+      "ability": "意图解释",
+      "control_language": "Python",
+      "yayan_file": "任务/T1-意图解释/雅言版.雅言",
+      "control_file": "任务/T1-意图解释/对照版.py",
+      "question": "请用一句话说明这个函数在做什么：输入是什么、处理了什么、返回（或输出）什么。",
+      "rubric": [
+        "说出输入是数字列表",
+        "说出只处理偶数",
+        "说出求平方和并返回/输出 20"
+      ],
+      "expected": "20\n",
+      "timeout_seconds": 180
+    },
+    {
+      "id": "T2",
+      "title": "输出预测",
+      "ability": "输出预测",
+      "control_language": "Python",
+      "yayan_file": "任务/T2-输出预测/雅言版.雅言",
+      "control_file": "任务/T2-输出预测/对照版.py",
+      "question": "这段程序运行后会输出什么？请写出完整输出（注意列表的格式）。",
+      "rubric": [
+        "输出为 [1, 6, 2, 10]",
+        "1 保持不变（不大于 2）",
+        "3 变为 6（大于 2 乘 2）",
+        "2 保持不变、5 变为 10"
+      ],
+      "expected": "[1, 6, 2, 10]\n",
+      "timeout_seconds": 180
+    },
+    {
+      "id": "T3",
+      "title": "找bug",
+      "ability": "找bug",
+      "control_language": "Python",
+      "yayan_file": "任务/T3-找bug/雅言版.雅言",
+      "control_file": "任务/T3-找bug/对照版.py",
+      "question": "这段代码本意是计算 1 到 n 的和，但有一个 bug。请指出 bug 所在（哪一行/哪个条件），并说明怎样修改。",
+      "rubric": [
+        "指出 while/当 的条件是 数 < 止（number < limit），漏掉了 n",
+        "改为 数 <= 止（number <= limit）",
+        "说明当前输出 10、修正后为 15"
+      ],
+      "expected": "10\n",
+      "timeout_seconds": 180
+    },
+    {
+      "id": "T4",
+      "title": "修改行为",
+      "ability": "修改行为",
+      "control_language": "Python",
+      "yayan_file": "任务/T4-修改行为/雅言版.雅言",
+      "control_file": "任务/T4-修改行为/对照版.py",
+      "question": "请修改代码：超过 2 小时的部分，每小时费用由 5 改为 8。请写出修改点，以及修改后用参数 4 调用计费函数时的输出。",
+      "rubric": [
+        "把乘数 5 改为 8",
+        "算出 10 + (4 - 2) * 8 = 26"
+      ],
+      "expected": "20\n",
+      "timeout_seconds": 180
+    },
+    {
+      "id": "T5",
+      "title": "命名理解",
+      "ability": "命名理解",
+      "control_language": "JavaScript",
+      "yayan_file": "任务/T5-命名理解/雅言版.雅言",
+      "control_file": "任务/T5-命名理解/对照版.js",
+      "question": "请解释代码中四个关键名字（两个参数名、两个返回状态）的业务含义，并说明在什么情况下会返回「告警」状态。",
+      "rubric": [
+        "响应毫秒/responseMs 表示响应时间（毫秒）",
+        "重试次数/retryCount 表示已重试次数",
+        "逾时/timeout 表示超时、告警/alert 表示告警",
+        "先判断逾时，再判断重试次数；仅当未逾时且重试次数 >= 3 时返回告警"
+      ],
+      "expected": "正常\n逾时\n告警\n",
+      "timeout_seconds": 180
+    },
+    {
+      "id": "T6",
+      "title": "控制流",
+      "ability": "控制流",
+      "control_language": "JavaScript",
+      "yayan_file": "任务/T6-控制流/雅言版.雅言",
+      "control_file": "任务/T6-控制流/对照版.js",
+      "question": "请逐步说明循环每轮数值变量的变化，并写出最终输出。",
+      "rubric": [
+        "追踪 数/number：10 → 8 → 6 → 4 → 2 → 0",
+        "共执行 5 轮",
+        "最终输出 0 5"
+      ],
+      "expected": "0 5\n",
+      "timeout_seconds": 180
+    }
+  ]
+}

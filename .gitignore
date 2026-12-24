@@ -5,5 +5,6 @@ build/
 dist/
 .pytest_cache/
 当前输出/
+h1/记录/
 *.zip
 *.patch
