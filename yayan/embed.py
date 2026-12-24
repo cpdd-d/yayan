@@ -9,7 +9,7 @@ from .parser import Parser
 from .version import MAJOR_MINOR
 from .visual import prepare_scenario_program
 
-_SUFFIXES = {".雅言": None, ".网页": "网页", ".视觉": "视觉"}
+_SUFFIXES = {".雅言": None, ".网页": "网页", ".视觉": "视觉", ".数据": "数据"}
 
 
 def _to_python(interp, value):
@@ -79,7 +79,7 @@ def load(path, *, stdout=None):
     if ext not in _SUFFIXES:
         shown = ext if ext else "无后缀"
         raise YayanSuffixError(
-            f"暂不支持的文件后缀：{shown}；{MAJOR_MINOR} 支持 .雅言、.网页、.视觉"
+            f"暂不支持的文件后缀：{shown}；{MAJOR_MINOR} 支持 .雅言、.网页、.视觉、.数据"
         )
     try:
         with open(raw_path, "rb") as f:

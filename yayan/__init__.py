@@ -1,6 +1,7 @@
-"""雅言（Yayan）v0.9 原型实现。"""
+"""雅言（Yayan）v0.10 原型实现。"""
 from .embed import YayanFunction, YayanModule, load
 from .errors import (
+    YayanDataError,
     YayanError,
     YayanLexError,
     YayanRuntimeError,
@@ -14,6 +15,7 @@ from .transpiler_py import transpile_python
 from .version import VERSION as __version__
 
 __all__ = [
+    "YayanDataError",
     "YayanError",
     "YayanFunction",
     "YayanLexError",

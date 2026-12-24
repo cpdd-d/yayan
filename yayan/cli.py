@@ -1,4 +1,4 @@
-"""命令行入口（雅言 v0.9）。"""
+"""命令行入口（雅言 v0.10）。"""
 import os
 import sys
 
@@ -14,8 +14,8 @@ from .visual import prepare_scenario_program
 USAGE = """用法: python -m yayan <命令> [参数]
 
 命令:
-  run <文件>            读取、解析并执行程序（支持 .雅言、.网页、.视觉）
-  check <文件>          只做词法与语法检查，不执行（支持 .雅言、.网页、.视觉）
+  run <文件>            读取、解析并执行程序（支持 .雅言、.网页、.视觉、.数据）
+  check <文件>          只做词法与语法检查，不执行（支持 .雅言、.网页、.视觉、.数据）
   build <文件.雅言>     转译为核心 JavaScript（可选 --out <文件.js>、--dts）
   build-python <文件.雅言>
                        转译为 Python 3.10+ 脚本（可选 --out <文件.py>）
@@ -23,7 +23,7 @@ USAGE = """用法: python -m yayan <命令> [参数]
   --help, -h           打印本用法
 """
 
-SUPPORTED_SUFFIXES = {".雅言": None, ".网页": "网页", ".视觉": "视觉"}
+SUPPORTED_SUFFIXES = {".雅言": None, ".网页": "网页", ".视觉": "视觉", ".数据": "数据"}
 
 
 def _stderr(message):
@@ -46,7 +46,7 @@ def _read_source(path):
 def _suffix_error(path):
     ext = os.path.splitext(path)[1]
     shown = ext if ext else "无后缀"
-    return f"错误[后缀] 暂不支持的文件后缀：{shown}；{MAJOR_MINOR} 支持 .雅言、.网页、.视觉"
+    return f"错误[后缀] 暂不支持的文件后缀：{shown}；{MAJOR_MINOR} 支持 .雅言、.网页、.视觉、.数据"
 
 
 def _cmd_build(args):

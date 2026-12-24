@@ -9,6 +9,7 @@ from .ast_nodes import (
     VisualImport,
     While,
 )
+from .data import prepare_data_program
 from .errors import YayanSyntaxError
 from .lexer import Lexer
 from .parser import Parser
@@ -166,5 +167,7 @@ def prepare_scenario_program(program, filename, scenario):
     """场景级预处理：`.视觉` 展开编译期引入，其它场景拒绝无别名视觉引入。"""
     if scenario == "视觉":
         return prepare_visual_program(program, filename)
+    if scenario == "数据":
+        return prepare_data_program(program, filename)
     _reject_visual_imports(program.stmts, filename)
     return program

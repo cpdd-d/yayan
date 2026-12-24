@@ -36,6 +36,22 @@ class YayanRuntimeError(YayanError):
         super().__init__("运行", message, line, col, filename)
 
 
+class YayanDataError(YayanError):
+    """`.数据` 场景错误：统一输出 `数据错误[<类别>] <文件>:<行>:<列>: <消息>`。"""
+
+    def __init__(self, kind, message, line=None, col=None, filename=None):
+        super().__init__("数据", message, line, col, filename)
+        self.kind = kind
+
+    def format(self):
+        if self.line is not None and self.col is not None and self.filename:
+            return (
+                f"数据错误[{self.kind}] {self.filename}:"
+                f"{self.line}:{self.col}: {self.message}"
+            )
+        return f"数据错误[{self.kind}] {self.message}"
+
+
 class YayanSuffixError(YayanError):
     def __init__(self, message):
         super().__init__("后缀", message)
