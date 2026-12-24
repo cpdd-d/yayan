@@ -18,8 +18,8 @@ CORE_EXAMPLES = sorted(
     if p.name != "类型与互操作.雅言"
 )
 
-DECL_HEADER = "// 本文件由雅言 v0.12.0 自动生成的类型声明。\n"
-JS_HEADER = "/* 本文件由雅言 v0.12.0 转译生成。 */\n"
+DECL_HEADER = "// 本文件由雅言 v0.13.0 自动生成的类型声明。\n"
+JS_HEADER = "/* 本文件由雅言 v0.13.0 转译生成。 */\n"
 
 
 class BuildCliTests(YayanCliMixin, unittest.TestCase):
@@ -260,7 +260,7 @@ class TranspileApiTests(YayanCliMixin, unittest.TestCase):
     def test_package_exports(self):
         for name in ("transpile", "declarations", "YayanTranspileError"):
             self.assertTrue(hasattr(yayan, name), name)
-        self.assertEqual(yayan.__version__, "0.12.0")
+        self.assertEqual(yayan.__version__, "0.13.0")
 
 
 class JsRuntimeParityTests(YayanCliMixin, unittest.TestCase):

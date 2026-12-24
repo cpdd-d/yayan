@@ -3,6 +3,7 @@ import re
 
 from .builtins import BuiltinFunction
 from .data import DATA_FNS
+from .script import SCRIPT_FNS
 
 
 class HtmlFragment(str):
@@ -196,6 +197,8 @@ def make_scenario_builtins(scenario):
         fns = _VISUAL_FNS
     elif scenario == "数据":
         fns = DATA_FNS
+    elif scenario == "脚本":
+        fns = SCRIPT_FNS
     else:
         return {}
     return {name: BuiltinFunction(name, fn) for name, fn in fns.items()}

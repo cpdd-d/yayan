@@ -11,6 +11,7 @@ from .ast_nodes import (
 )
 from .data import prepare_data_program
 from .errors import YayanSyntaxError
+from .script import prepare_script_program
 from .lexer import Lexer
 from .parser import Parser
 
@@ -169,5 +170,7 @@ def prepare_scenario_program(program, filename, scenario):
         return prepare_visual_program(program, filename)
     if scenario == "数据":
         return prepare_data_program(program, filename)
+    if scenario == "脚本":
+        return prepare_script_program(program, filename)
     _reject_visual_imports(program.stmts, filename)
     return program

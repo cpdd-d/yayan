@@ -52,6 +52,30 @@ class YayanDataError(YayanError):
         return f"数据错误[{self.kind}] {self.message}"
 
 
+class YayanScriptError(YayanError):
+    """`.脚本` 场景错误：统一输出 `脚本错误[<类别>] <文件>:<行>:<列>: <消息>`。"""
+
+    def __init__(self, kind, message, line=None, col=None, filename=None):
+        super().__init__("脚本", message, line, col, filename)
+        self.kind = kind
+
+    def format(self):
+        if self.line is not None and self.col is not None and self.filename:
+            return (
+                f"脚本错误[{self.kind}] {self.filename}:"
+                f"{self.line}:{self.col}: {self.message}"
+            )
+        return f"脚本错误[{self.kind}] {self.message}"
+
+
+class YayanExit(Exception):
+    """`.脚本` 的 `退出(码)` 控制信号；不是 YayanError 诊断类。"""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
 class YayanSuffixError(YayanError):
     def __init__(self, message):
         super().__init__("后缀", message)

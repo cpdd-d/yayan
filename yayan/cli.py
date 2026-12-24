@@ -1,11 +1,12 @@
-"""命令行入口（雅言 v0.12）。"""
+"""命令行入口（雅言 v0.13）。"""
 import os
 import sys
 
-from .errors import YayanError
+from .errors import YayanError, YayanExit
 from .lexer import Lexer
 from .parser import Parser
 from .interpreter import Interpreter
+from .script import ScriptContext, build_read_scopes
 from .transpiler import declarations, transpile
 from .transpiler_py import transpile_python
 from .version import MAJOR_MINOR, VERSION
@@ -14,8 +15,10 @@ from .visual import prepare_scenario_program
 USAGE = """用法: python -m yayan <命令> [参数]
 
 命令:
-  run <文件>            读取、解析并执行程序（支持 .雅言、.网页、.视觉、.数据）
-  check <文件>          只做词法与语法检查，不执行（支持 .雅言、.网页、.视觉、.数据）
+  run <文件>            读取、解析并执行程序（支持 .雅言、.网页、.视觉、.数据、.脚本）
+  run <文件.脚本> [--allow-read[=<范围>]]... [-- 参数...]
+                       运行 .脚本（默认拒绝读取；可重复 --allow-read 授权范围）
+  check <文件>          只做词法与语法检查，不执行（支持 .雅言、.网页、.视觉、.数据、.脚本）
   build <文件.雅言>     转译为核心 JavaScript（可选 --out <文件.js>、--dts）
   build-python <文件.雅言>
                        转译为 Python 3.10+ 脚本（可选 --out <文件.py>）
@@ -23,7 +26,13 @@ USAGE = """用法: python -m yayan <命令> [参数]
   --help, -h           打印本用法
 """
 
-SUPPORTED_SUFFIXES = {".雅言": None, ".网页": "网页", ".视觉": "视觉", ".数据": "数据"}
+SUPPORTED_SUFFIXES = {
+    ".雅言": None,
+    ".网页": "网页",
+    ".视觉": "视觉",
+    ".数据": "数据",
+    ".脚本": "脚本",
+}
 
 
 def _stderr(message):
@@ -46,7 +55,7 @@ def _read_source(path):
 def _suffix_error(path):
     ext = os.path.splitext(path)[1]
     shown = ext if ext else "无后缀"
-    return f"错误[后缀] 暂不支持的文件后缀：{shown}；{MAJOR_MINOR} 支持 .雅言、.网页、.视觉、.数据"
+    return f"错误[后缀] 暂不支持的文件后缀：{shown}；{MAJOR_MINOR} 支持 .雅言、.网页、.视觉、.数据、.脚本"
 
 
 def _cmd_build(args):
@@ -177,6 +186,141 @@ def _cmd_build_python(args):
     return 0
 
 
+def _looks_like_script_run(args):
+    before = args[: args.index("--")] if "--" in args else list(args)
+    for arg in before:
+        if not (arg.startswith("-") and arg != "-") and arg.endswith(".脚本"):
+            return True
+    if before and all(
+        arg == "--allow-read" or arg.startswith("--allow-read=")
+        for arg in before
+    ):
+        return True
+    return False
+
+
+def _looks_like_script_check(args):
+    before = args[: args.index("--")] if "--" in args else list(args)
+    for arg in before:
+        if not (arg.startswith("-") and arg != "-") and arg.endswith(".脚本"):
+            return True
+    return False
+
+
+def _cmd_script_run(args):
+    path = None
+    raw_scopes = []
+    script_args = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            script_args = list(args[i + 1 :])
+            break
+        if arg == "--allow-read":
+            raw_scopes.append(".")
+        elif arg.startswith("--allow-read="):
+            value = arg[len("--allow-read=") :]
+            if value == "":
+                _stderr("错误[用法] --allow-read 需要值")
+                return 1
+            raw_scopes.append(value)
+        elif arg.startswith("-") and arg != "-":
+            _stderr(f"错误[用法] 未知选项：{arg}")
+            return 1
+        elif path is None:
+            path = arg
+        else:
+            _stderr("错误[用法] 多余参数")
+            return 1
+        i += 1
+    if path is None:
+        _stderr("错误[用法] 缺少文件参数：run")
+        return 1
+    ext = os.path.splitext(path)[1]
+    if ext != ".脚本":
+        _stderr(f"错误[用法] 脚本选项仅支持 .脚本 文件：{path}")
+        return 1
+    text, err = _read_source(path)
+    if err is not None:
+        _stderr(err)
+        return 1
+    base_dir = os.path.realpath(os.path.dirname(os.path.abspath(path)))
+    try:
+        scopes = build_read_scopes(base_dir, raw_scopes)
+    except YayanError as exc:
+        _stderr(exc.format())
+        return 1
+    try:
+        tokens = Lexer(text, filename=path).tokenize()
+        program = Parser(tokens, filename=path).parse()
+        program = prepare_scenario_program(program, path, "脚本")
+    except YayanError as exc:
+        _stderr(exc.format())
+        return 1
+    context = ScriptContext(base_dir, args=script_args, read_scopes=scopes)
+    interp = Interpreter(
+        filename=path, scenario="脚本", script_context=context
+    )
+    try:
+        interp.run(program)
+    except YayanExit as exc:
+        return exc.code
+    except YayanError as exc:
+        _stderr(exc.format())
+        return 1
+    except RecursionError:
+        _stderr("错误[运行] 调用嵌套过深")
+        return 1
+    except Exception as exc:
+        _stderr(f"错误[运行] 内部错误：{type(exc).__name__}: {exc}")
+        return 1
+    finally:
+        interp.close()
+    return 0
+
+
+def _cmd_script_check(args):
+    path = None
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            if i + 1 < len(args):
+                _stderr("错误[用法] 多余参数")
+                return 1
+            break
+        if arg.startswith("-") and arg != "-":
+            _stderr(f"错误[用法] 未知选项：{arg}")
+            return 1
+        if path is not None:
+            _stderr("错误[用法] 多余参数")
+            return 1
+        path = arg
+        i += 1
+    if path is None:
+        _stderr("错误[用法] 缺少文件参数：check")
+        return 1
+    text, err = _read_source(path)
+    if err is not None:
+        _stderr(err)
+        return 1
+    ext = os.path.splitext(path)[1]
+    if ext not in SUPPORTED_SUFFIXES:
+        _stderr(_suffix_error(path))
+        return 1
+    scenario = SUPPORTED_SUFFIXES[ext]
+    try:
+        tokens = Lexer(text, filename=path).tokenize()
+        program = Parser(tokens, filename=path).parse()
+        program = prepare_scenario_program(program, path, scenario)
+    except YayanError as exc:
+        _stderr(exc.format())
+        return 1
+    print(f"检查通过：{path}")
+    return 0
+
+
 def main(argv=None):
     if argv is None:
         argv = sys.argv[1:]
@@ -203,6 +347,11 @@ def main(argv=None):
     if cmd in ("build-python", "build-py"):
         return _cmd_build_python(argv[1:])
     if cmd in ("run", "check"):
+        rest = argv[1:]
+        if cmd == "run" and _looks_like_script_run(rest):
+            return _cmd_script_run(rest)
+        if cmd == "check" and _looks_like_script_check(rest):
+            return _cmd_script_check(rest)
         if len(argv) < 2:
             _stderr(f"错误[用法] 缺少文件参数：{cmd}")
             return 1

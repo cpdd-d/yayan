@@ -44,6 +44,7 @@ from .jsbridge import (
 from .lexer import Lexer
 from .parser import Parser
 from .scenario_builtins import HtmlFragment, escape_html, make_scenario_builtins
+from .script import default_script_context
 from .values import YayanDict
 from .visual import prepare_visual_program
 
@@ -119,10 +120,16 @@ def _program_uses_typescript(program):
 
 
 class Interpreter:
-    def __init__(self, filename=None, scenario=None):
+    def __init__(
+        self, filename=None, scenario=None, *, stderr=None, script_context=None
+    ):
         self.filename = filename
         self.scenario = scenario
         self.stdout = sys.stdout
+        self.stderr = stderr if stderr is not None else sys.stderr
+        if scenario == "脚本" and script_context is None:
+            script_context = default_script_context(filename)
+        self.script_context = script_context
         self.builtin_scope = Scope(is_builtin=True)
         for name, fn in make_builtins().items():
             self.builtin_scope.values[name] = Cell(fn)

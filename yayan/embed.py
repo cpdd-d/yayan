@@ -6,11 +6,18 @@ from .errors import YayanRuntimeError, YayanSuffixError, YayanUsageError
 from .interpreter import Interpreter, UserFunction
 from .lexer import Lexer
 from .parser import Parser
+from .script import ScriptContext, build_read_scopes
 from .values import YayanDict
 from .version import MAJOR_MINOR
 from .visual import prepare_scenario_program
 
-_SUFFIXES = {".雅言": None, ".网页": "网页", ".视觉": "视觉", ".数据": "数据"}
+_SUFFIXES = {
+    ".雅言": None,
+    ".网页": "网页",
+    ".视觉": "视觉",
+    ".数据": "数据",
+    ".脚本": "脚本",
+}
 
 
 def _to_python(interp, value):
@@ -75,7 +82,36 @@ class YayanModule:
         return sorted(self._interp.global_scope.values)
 
 
-def load(path, *, stdout=None):
+def _build_script_context(raw_path, permissions):
+    base_dir = os.path.realpath(os.path.dirname(os.path.abspath(raw_path)))
+    raw_scopes = []
+    script_args = []
+    if permissions is not None:
+        if not isinstance(permissions, dict):
+            raise YayanUsageError("permissions 必须是字典")
+        for key in permissions:
+            if key not in ("read", "args"):
+                raise YayanUsageError(f"暂不支持的权限：{key}")
+        read_perm = permissions.get("read", [])
+        if isinstance(read_perm, str):
+            read_perm = [read_perm]
+        if not isinstance(read_perm, (list, tuple)):
+            raise YayanUsageError("权限 read 必须是字符串列表")
+        for item in read_perm:
+            if not isinstance(item, str):
+                raise YayanUsageError("权限 read 必须是字符串列表")
+            raw_scopes.append(item)
+        args_perm = permissions.get("args", [])
+        if not isinstance(args_perm, (list, tuple)) or not all(
+            isinstance(item, str) for item in args_perm
+        ):
+            raise YayanUsageError("权限 args 必须是字符串列表")
+        script_args = list(args_perm)
+    scopes = build_read_scopes(base_dir, raw_scopes)
+    return ScriptContext(base_dir, args=script_args, read_scopes=scopes)
+
+
+def load(path, *, stdout=None, stderr=None, permissions=None):
     """加载并执行一个雅言源文件，返回顶层绑定命名空间 YayanModule。"""
     raw_path = os.fspath(path)
     if not isinstance(raw_path, str):
@@ -84,7 +120,7 @@ def load(path, *, stdout=None):
     if ext not in _SUFFIXES:
         shown = ext if ext else "无后缀"
         raise YayanSuffixError(
-            f"暂不支持的文件后缀：{shown}；{MAJOR_MINOR} 支持 .雅言、.网页、.视觉、.数据"
+            f"暂不支持的文件后缀：{shown}；{MAJOR_MINOR} 支持 .雅言、.网页、.视觉、.数据、.脚本"
         )
     try:
         with open(raw_path, "rb") as f:
@@ -98,8 +134,17 @@ def load(path, *, stdout=None):
     program = Parser(
         Lexer(text, filename=raw_path).tokenize(), filename=raw_path
     ).parse()
-    program = prepare_scenario_program(program, raw_path, _SUFFIXES[ext])
-    interp = Interpreter(filename=raw_path, scenario=_SUFFIXES[ext])
+    scenario = _SUFFIXES[ext]
+    program = prepare_scenario_program(program, raw_path, scenario)
+    script_context = None
+    if scenario == "脚本":
+        script_context = _build_script_context(raw_path, permissions)
+    interp = Interpreter(
+        filename=raw_path,
+        scenario=scenario,
+        stderr=stderr,
+        script_context=script_context,
+    )
     if stdout is not None:
         interp.stdout = stdout
     try:
