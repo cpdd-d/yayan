@@ -6,6 +6,7 @@ from .ast_nodes import (
     BoolLit,
     Call,
     Compare,
+    DictLit,
     ExprStmt,
     FloatLit,
     For,
@@ -55,6 +56,7 @@ _RUNTIME_JS = r'''
 function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
 function isArray(v) { return Object.prototype.toString.call(v) === "[object Array]"; }
 function isFloat(v) { return typeof v === "object" && v !== null && v.__yayan_float === true; }
+function isDict(v) { return typeof v === "object" && v !== null && v.__yayan_dict === true; }
 function mkFloat(x) { return { __yayan_float: true, value: x }; }
 function numValue(v) { return isFloat(v) ? v.value : v; }
 function isNum(v) { return typeof v === "number" || isFloat(v); }
@@ -121,12 +123,21 @@ function display(v) {
     for (var i = 0; i < v.length; i++) parts.push(reprElem(v[i]));
     return "[" + parts.join(", ") + "]";
   }
+  if (isDict(v)) {
+    if (v.keys.length === 0) return "{}";
+    var ditems = [];
+    for (var di = 0; di < v.keys.length; di++) {
+      ditems.push(reprElem(v.keys[di]) + ": " + reprElem(v.vals[di]));
+    }
+    return "{ " + ditems.join(", ") + " }";
+  }
   return "<外部对象>";
 }
+function quoteStr(s) {
+  return "\"" + s.replace(/\\/g, "\\\\").replace(/"/g, "\\\"").replace(/\n/g, "\\n").replace(/\t/g, "\\t").replace(/\r/g, "\\r") + "\"";
+}
 function reprElem(v) {
-  if (typeof v === "string") {
-    return "\"" + v.replace(/\\/g, "\\\\").replace(/"/g, "\\\"").replace(/\n/g, "\\n").replace(/\t/g, "\\t").replace(/\r/g, "\\r") + "\"";
-  }
+  if (typeof v === "string") return quoteStr(v);
   return display(v);
 }
 function typeName(v) {
@@ -142,6 +153,7 @@ function typeName(v) {
   }
   if (isFloat(v)) return "float";
   if (isArray(v)) return "list";
+  if (isDict(v)) return "字典";
   return "外部对象";
 }
 function add(a, b) {
@@ -233,7 +245,38 @@ function gt(a, b) { return compareValues("GT", a, b); }
 function ge(a, b) { return compareValues("GE", a, b); }
 function isRef(v) {
   if (typeof v === "function") return true;
-  return typeof v === "object" && v !== null && !isFloat(v) && !isArray(v);
+  return typeof v === "object" && v !== null && !isFloat(v) && !isArray(v) && !isDict(v);
+}
+function dictHas(d, k) {
+  for (var i = 0; i < d.keys.length; i++) {
+    if (d.keys[i] === k) return true;
+  }
+  return false;
+}
+function dictGet(d, k) {
+  for (var i = 0; i < d.keys.length; i++) {
+    if (d.keys[i] === k) return d.vals[i];
+  }
+  return null;
+}
+function dictSet(d, k, v) {
+  for (var i = 0; i < d.keys.length; i++) {
+    if (d.keys[i] === k) { d.vals[i] = v; return; }
+  }
+  d.keys.push(k);
+  d.vals.push(v);
+}
+function dictLit(pairs) {
+  var d = { __yayan_dict: true, keys: [], vals: [] };
+  for (var i = 0; i < pairs.length; i++) {
+    var k = pairs[i][0];
+    if (typeof k !== "string") {
+      err("类型不符：字典键必须是字符串，实际为 " + typeName(k));
+    }
+    if (dictHas(d, k)) err("字典键重复：" + k);
+    dictSet(d, k, pairs[i][1]);
+  }
+  return d;
 }
 function valuesEqual(a, b) {
   if (isNum(a) && isNum(b)) return numValue(a) === numValue(b);
@@ -247,12 +290,28 @@ function valuesEqual(a, b) {
     }
     return true;
   }
+  if (isDict(a) && isDict(b)) {
+    if (a.keys.length !== b.keys.length) return false;
+    for (var di = 0; di < a.keys.length; di++) {
+      var dk = a.keys[di];
+      if (!dictHas(b, dk)) return false;
+      if (!valuesEqual(a.vals[di], dictGet(b, dk))) return false;
+    }
+    return true;
+  }
   if (isRef(a) || isRef(b)) return a === b;
   return false;
 }
 function eq(a, b) { return valuesEqual(a, b); }
 function ne(a, b) { return !valuesEqual(a, b); }
 function index(obj, idx) {
+  if (isDict(obj)) {
+    if (typeof idx !== "string") {
+      err("类型不符：字典键必须是字符串，实际为 " + typeName(idx));
+    }
+    if (!dictHas(obj, idx)) err("键不存在：" + idx);
+    return dictGet(obj, idx);
+  }
   if (isArray(obj) || typeof obj === "string") {
     if (typeof idx !== "number") {
       err("类型不符：索引必须是 int，实际为 " + typeName(idx));
@@ -334,6 +393,29 @@ var builtinStr = builtin("str", function (args) {
   if (args.length !== 1) err("参数数量不符：str 需要 1 个参数，实际为 " + args.length + " 个");
   return display(args[0]);
 });
+var builtinSheJian = builtin("设键", function (args) {
+  if (args.length !== 3) err("参数数量不符：设键 需要 3 个参数，实际为 " + args.length + " 个");
+  var d = args[0];
+  var k = args[1];
+  if (!isDict(d)) err("类型不符：设键 的第一个参数必须是字典");
+  if (typeof k !== "string") err("类型不符：设键 的键必须是字符串");
+  dictSet(d, k, args[2]);
+  return null;
+});
+var builtinYouJian = builtin("有键", function (args) {
+  if (args.length !== 2) err("参数数量不符：有键 需要 2 个参数，实际为 " + args.length + " 个");
+  var d = args[0];
+  var k = args[1];
+  if (!isDict(d)) err("类型不符：有键 的第一个参数必须是字典");
+  if (typeof k !== "string") err("类型不符：有键 的键必须是字符串");
+  return dictHas(d, k);
+});
+var builtinJianLieBiao = builtin("键列表", function (args) {
+  if (args.length !== 1) err("参数数量不符：键列表 需要 1 个参数，实际为 " + args.length + " 个");
+  var d = args[0];
+  if (!isDict(d)) err("类型不符：键列表 的参数必须是字典");
+  return d.keys.slice(0);
+});
 function newScope(parent, builtinFlag) { return { parent: parent, vars: {}, builtin: builtinFlag === true }; }
 function child(scope) { return newScope(scope, false); }
 function globalScope() {
@@ -343,6 +425,9 @@ function globalScope() {
   bscope.vars["$int"] = { v: builtinInt, a: null };
   bscope.vars["$float"] = { v: builtinFloat, a: null };
   bscope.vars["$str"] = { v: builtinStr, a: null };
+  bscope.vars["$设键"] = { v: builtinSheJian, a: null };
+  bscope.vars["$有键"] = { v: builtinYouJian, a: null };
+  bscope.vars["$键列表"] = { v: builtinJianLieBiao, a: null };
   return newScope(bscope, false);
 }
 function get(scope, name) {
@@ -362,6 +447,7 @@ function checkType(v, t) {
   else if (t === "str") ok = typeof v === "string";
   else if (t === "bool") ok = typeof v === "boolean";
   else if (t === "list") ok = isArray(v);
+  else if (t === "字典") ok = isDict(v);
   else if (t === "func") ok = typeof v === "function";
   if (!ok) err("类型不符：期望 " + t + "，实际为 " + typeName(v));
 }
@@ -433,6 +519,28 @@ function toJS(v) {
     for (var i = 0; i < v.length; i++) out.push(toJS(v[i]));
     return out;
   }
+  if (isDict(v)) {
+    var dobj = (typeof Object.create === "function") ? Object.create(null) : {};
+    for (var di = 0; di < v.keys.length; di++) {
+      var dk = v.keys[di];
+      var dv = toJS(v.vals[di]);
+      if (typeof Object.defineProperty === "function") {
+        try {
+          Object.defineProperty(dobj, dk, {
+            value: dv,
+            enumerable: true,
+            writable: true,
+            configurable: true
+          });
+        } catch (e) {
+          dobj[dk] = dv;
+        }
+      } else {
+        dobj[dk] = dv;
+      }
+    }
+    return dobj;
+  }
   if (typeof v === "function") {
     if (v.__yayan || v.__yayan_builtin) {
       return function () {
@@ -449,6 +557,10 @@ function checkExternalArg(v) {
   if (v === null || typeof v === "string" || typeof v === "boolean" || typeof v === "number" || isFloat(v)) return;
   if (isArray(v)) {
     for (var i = 0; i < v.length; i++) checkExternalArg(v[i]);
+    return;
+  }
+  if (isDict(v)) {
+    for (var di = 0; di < v.keys.length; di++) checkExternalArg(v.vals[di]);
     return;
   }
   err("类型不符：不能把 " + typeName(v) + " 传给外部函数");
@@ -472,7 +584,7 @@ function call(fn, args) {
 function isExternalObject(v) {
   if (v === null) return false;
   var t = typeof v;
-  if (t === "object") return !isArray(v) && !isFloat(v);
+  if (t === "object") return !isArray(v) && !isFloat(v) && !isDict(v);
   if (t === "function") return !v.__yayan && !v.__yayan_builtin;
   return false;
 }
@@ -575,6 +687,7 @@ return {
   ge: ge,
   call: call,
   index: index,
+  dictLit: dictLit,
   member: member,
   iterItems: iterItems,
   registerModule: registerModule,
@@ -972,6 +1085,16 @@ class _Compiler:
         if isinstance(node, ListLit):
             items = ", ".join(self.compile_expr(e, scope) for e in node.elements)
             return f"[{items}]"
+        if isinstance(node, DictLit):
+            pairs = ", ".join(
+                "["
+                + self.compile_expr(k, scope)
+                + ", "
+                + self.compile_expr(v, scope)
+                + "]"
+                for k, v in node.pairs
+            )
+            return f"$rt.dictLit([{pairs}])"
         if isinstance(node, Unary):
             return f"$rt.neg({self.compile_expr(node.operand, scope)})"
         if isinstance(node, UnaryNot):
@@ -1042,6 +1165,7 @@ _TS_TYPES = {
     "list": "any[]",
     "func": "(...args: any[]) => any",
     "any": "any",
+    "字典": "Record<string, any>",
 }
 
 _JS_RESERVED = {
@@ -1069,6 +1193,8 @@ def _infer_type(node):
         return "null"
     if isinstance(node, ListLit):
         return "any[]"
+    if isinstance(node, DictLit):
+        return "Record<string, any>"
     return "any"
 
 

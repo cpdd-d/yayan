@@ -160,6 +160,20 @@ function jsonDecode(text) {
     }
     fail();
   }
+  function setOwn(obj, key, value) {
+    if (key === "__proto__" && typeof Object.defineProperty === "function") {
+      try {
+        Object.defineProperty(obj, key, {
+          value: value,
+          enumerable: true,
+          writable: true,
+          configurable: true
+        });
+        return;
+      } catch (e) {}
+    }
+    obj[key] = value;
+  }
   function parseNumber() {
     var start = i;
     while (i < text.length) {
@@ -189,7 +203,7 @@ function jsonDecode(text) {
         ws();
         if (text.charAt(i) !== ":") fail();
         i++;
-        obj[key] = parseValue();
+        setOwn(obj, key, parseValue());
         ws();
         var sep = text.charAt(i);
         if (sep === ",") { i++; continue; }

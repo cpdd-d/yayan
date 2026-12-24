@@ -10,6 +10,7 @@ from .ast_nodes import (
     BoolLit,
     Call,
     Compare,
+    DictLit,
     ExprStmt,
     FloatLit,
     For,
@@ -43,6 +44,7 @@ from .jsbridge import (
 from .lexer import Lexer
 from .parser import Parser
 from .scenario_builtins import HtmlFragment, escape_html, make_scenario_builtins
+from .values import YayanDict
 from .visual import prepare_visual_program
 
 
@@ -189,6 +191,14 @@ class Interpreter:
             return "空"
         if type(v) is list:
             return "[" + ", ".join(self.repr_element(e) for e in v) + "]"
+        if isinstance(v, YayanDict):
+            if len(v) == 0:
+                return "{}"
+            parts = [
+                self.repr_element(k) + ": " + self.repr_element(val)
+                for k, val in v.items()
+            ]
+            return "{ " + ", ".join(parts) + " }"
         if isinstance(v, UserFunction):
             return f"<函数 {v.name}>"
         if isinstance(v, BuiltinFunction):
@@ -220,6 +230,8 @@ class Interpreter:
             return "bool"
         if type(v) is list:
             return "list"
+        if isinstance(v, YayanDict):
+            return "字典"
         if v is None:
             return "空"
         if isinstance(v, UserFunction):
@@ -238,6 +250,8 @@ class Interpreter:
         if v is None:
             return False
         if type(v) in (int, float, bool, list) or isinstance(v, str):
+            return False
+        if isinstance(v, YayanDict):
             return False
         if isinstance(v, (UserFunction, BuiltinFunction)):
             return False
@@ -260,6 +274,8 @@ class Interpreter:
             ok = type(v) is bool
         elif type_name == "list":
             ok = type(v) is list
+        elif type_name == "字典":
+            ok = isinstance(v, YayanDict)
         elif type_name == "func":
             ok = isinstance(v, (UserFunction, BuiltinFunction)) or (
                 self.is_external(v) and callable(v)
@@ -522,6 +538,22 @@ class Interpreter:
             return cell.value
         if isinstance(node, ListLit):
             return [self.eval(e, scope) for e in node.elements]
+        if isinstance(node, DictLit):
+            evaluated = [
+                (self.eval(k, scope), k, self.eval(v, scope), v)
+                for k, v in node.pairs
+            ]
+            result = YayanDict()
+            for key, key_node, value, _value_node in evaluated:
+                if not isinstance(key, str):
+                    self.runtime(
+                        f"类型不符：字典键必须是字符串，实际为 {self.type_name(key)}",
+                        key_node,
+                    )
+                if result.has(key):
+                    self.runtime(f"字典键重复：{key}", key_node)
+                result.set(key, value)
+            return result
         if isinstance(node, Unary):
             v = self.eval(node.operand, scope)
             if not self.is_number(v):
@@ -660,6 +692,15 @@ class Interpreter:
                 if not self.values_equal(x, y):
                     return False
             return True
+        if isinstance(a, YayanDict) and isinstance(b, YayanDict):
+            if len(a) != len(b):
+                return False
+            for key in a.keys():
+                if not b.has(key):
+                    return False
+                if not self.values_equal(a.get(key), b.get(key)):
+                    return False
+            return True
         if self.is_ref(a) or self.is_ref(b):
             return a is b
         return False
@@ -710,6 +751,10 @@ class Interpreter:
             return v
         if type(v) is list:
             return [self.to_external_arg(e, node) for e in v]
+        if isinstance(v, YayanDict):
+            return {
+                k: self.to_external_arg(e, node) for k, e in v.items()
+            }
         self.runtime(f"类型不符：不能把 {self.type_name(v)} 传给外部函数", node)
 
     def from_external(self, v):
@@ -724,6 +769,15 @@ class Interpreter:
     def eval_index(self, node, scope):
         obj = self.eval(node.obj, scope)
         idx = self.eval(node.index, scope)
+        if isinstance(obj, YayanDict):
+            if not isinstance(idx, str):
+                self.runtime(
+                    f"类型不符：字典键必须是字符串，实际为 {self.type_name(idx)}",
+                    node.index,
+                )
+            if not obj.has(idx):
+                self.runtime(f"键不存在：{idx}", node)
+            return obj.get(idx)
         if type(obj) is list or isinstance(obj, str):
             if type(idx) is not int:
                 self.runtime(
@@ -742,6 +796,7 @@ class Interpreter:
         if (
             type(obj) in (int, float, bool, list)
             or isinstance(obj, str)
+            or isinstance(obj, YayanDict)
             or obj is None
             or isinstance(obj, (UserFunction, BuiltinFunction))
         ):

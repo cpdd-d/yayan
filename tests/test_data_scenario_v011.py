@@ -247,32 +247,28 @@ class DataJsonReadTests(_DataMixin, unittest.TestCase):
                     line=1,
                 )
 
-    def test_read_json_object_rejected_exact_message(self):
-        for content in ('{"a": 1}', "{}", '{"a": [1, {"b": 2}]}'):
+    def test_read_json_object_returns_dictionary(self):
+        cases = [
+            ('{"a": 1}', '{ "a": 1 }\n'),
+            ("{}", "{}\n"),
+            (
+                '{"a": [1, {"b": 2}]}',
+                '{ "a": [1, { "b": 2 }] }\n',
+            ),
+        ]
+        for content, expected in cases:
             with self.subTest(content=content):
                 self.write_named("对象.json", content)
-                res = self.run_data_error(
-                    program('读JSON("对象.json")'),
-                    "JSON",
-                    "暂不支持 JSON 对象（需要字典类型）",
-                    line=1,
-                )
-                self.assertTrue(
-                    res.stderr.endswith(": 暂不支持 JSON 对象（需要字典类型）\n"),
-                    msg=f"stderr={res.stderr!r}",
+                self.run_data(
+                    program('言(读JSON("对象.json"))'),
+                    expected,
                 )
 
-    def test_read_json_nested_object_rejected(self):
+    def test_read_json_nested_object_returns_nested_dictionary(self):
         self.write_named("嵌套对象.json", '[1, {"a": 2}, 3]')
-        res = self.run_data_error(
-            program('读JSON("嵌套对象.json")'),
-            "JSON",
-            "暂不支持 JSON 对象（需要字典类型）",
-            line=1,
-        )
-        self.assertTrue(
-            res.stderr.endswith(": 暂不支持 JSON 对象（需要字典类型）\n"),
-            msg=f"stderr={res.stderr!r}",
+        self.run_data(
+            program('言(读JSON("嵌套对象.json"))'),
+            '[1, { "a": 2 }, 3]\n',
         )
 
     def test_read_json_malformed_cases(self):
@@ -994,21 +990,17 @@ class DataSafetyAndCliTests(_DataMixin, unittest.TestCase):
         self.assertEqual((self.tmp / "文.txt").read_bytes(), "内容".encode("utf-8"))
         self.assertEqual(self.temp_files(), [])
 
-    def test_yayan_load_json_error_type_and_message(self):
-        self.write_named("对象.json", '{"a": 1}')
-        path = self.write_named("主.数据", program('读JSON("对象.json")'))
+    def test_yayan_load_json_object_returns_dictionary(self):
+        self.write_named("对象.json", '{"a": 1, "b": {"c": [2, 3]}}')
+        path = self.write_named(
+            "主.数据", program('设 结果 为 读JSON("对象.json")')
+        )
         code = program(
             "import sys, yayan",
-            "try:",
-            "    yayan.load(sys.argv[1])",
-            "except yayan.YayanDataError as exc:",
-            "    text = exc.format()",
-            "    assert text.startswith('数据错误[JSON] '), text",
-            "    assert text.endswith(': 暂不支持 JSON 对象（需要字典类型）'), text",
-            "    assert ':1:' in text, text",
-            "    print('OK')",
-            "else:",
-            "    raise AssertionError('应当抛出 YayanDataError')",
+            "m = yayan.load(sys.argv[1])",
+            "assert m.结果 == {'a': 1, 'b': {'c': [2, 3]}}, m.结果",
+            "assert list(m.结果.keys()) == ['a', 'b'], m.结果",
+            "print('OK')",
         )
         self.assert_ok(run_python(code, str(path)), "OK\n")
 

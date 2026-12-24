@@ -5,6 +5,7 @@ from .ast_nodes import (
     BoolLit,
     Call,
     Compare,
+    DictLit,
     ExprStmt,
     FloatLit,
     For,
@@ -31,7 +32,7 @@ from .ast_nodes import (
 from .errors import YayanSyntaxError
 
 
-TYPE_NAMES = {"int", "float", "str", "bool", "list", "func", "any"}
+TYPE_NAMES = {"int", "float", "str", "bool", "list", "func", "any", "字典"}
 
 
 def _attach_filename(node, filename):
@@ -362,6 +363,8 @@ class Parser:
             return expr
         if kind == "LBRACKET":
             return self.parse_list_literal()
+        if kind == "LBRACE":
+            return self.parse_dict_literal()
         self.error(f"期望 表达式，实际为「{t.describe()}」")
 
     def parse_list_literal(self):
@@ -376,3 +379,36 @@ class Parser:
                 elements.append(self.parse_expr())
         self.expect("RBRACKET", "「]」")
         return ListLit(elements, t.line, t.col)
+
+    def _skip_newlines(self):
+        while self.peek().kind == "NEWLINE":
+            self.advance()
+
+    def parse_dict_literal(self):
+        t = self.expect("LBRACE", "「{」")
+        pairs = []
+        self._skip_newlines()
+        if self.peek().kind == "RBRACE":
+            self.advance()
+            return DictLit(pairs, t.line, t.col)
+        while True:
+            self._skip_newlines()
+            key = self.parse_expr()
+            self._skip_newlines()
+            self.expect("COLON", "「:」")
+            self._skip_newlines()
+            value = self.parse_expr()
+            pairs.append((key, value))
+            self._skip_newlines()
+            if self.peek().kind == "COMMA":
+                self.advance()
+                self._skip_newlines()
+                if self.peek().kind == "RBRACE":
+                    self.advance()
+                    break
+                continue
+            if self.peek().kind == "RBRACE":
+                self.advance()
+                break
+            self.error("期望「,」或「}」")
+        return DictLit(pairs, t.line, t.col)

@@ -6,6 +6,7 @@ from .errors import YayanRuntimeError, YayanSuffixError, YayanUsageError
 from .interpreter import Interpreter, UserFunction
 from .lexer import Lexer
 from .parser import Parser
+from .values import YayanDict
 from .version import MAJOR_MINOR
 from .visual import prepare_scenario_program
 
@@ -19,6 +20,10 @@ def _to_python(interp, value):
         return str(value)
     if type(value) is list:
         return [_to_python(interp, item) for item in value]
+    if isinstance(value, YayanDict):
+        return {
+            key: _to_python(interp, item) for key, item in value.items()
+        }
     if isinstance(value, (UserFunction, BuiltinFunction)):
         return YayanFunction(interp, value)
     return value

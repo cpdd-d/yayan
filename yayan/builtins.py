@@ -1,4 +1,5 @@
 """内建函数。"""
+from .values import YayanDict
 
 
 class BuiltinFunction:
@@ -65,6 +66,32 @@ def _fn_str(interp, args, node):
     return interp.display(args[0])
 
 
+def _fn_设键(interp, args, node):
+    target, key, value = args
+    if not isinstance(target, YayanDict):
+        interp.runtime("类型不符：设键 的第一个参数必须是字典", node)
+    if not isinstance(key, str):
+        interp.runtime("类型不符：设键 的键必须是字符串", node)
+    target.set(key, value)
+    return None
+
+
+def _fn_有键(interp, args, node):
+    target, key = args
+    if not isinstance(target, YayanDict):
+        interp.runtime("类型不符：有键 的第一个参数必须是字典", node)
+    if not isinstance(key, str):
+        interp.runtime("类型不符：有键 的键必须是字符串", node)
+    return target.has(key)
+
+
+def _fn_键列表(interp, args, node):
+    target = args[0]
+    if not isinstance(target, YayanDict):
+        interp.runtime("类型不符：键列表 的参数必须是字典", node)
+    return target.keys()
+
+
 def make_builtins():
     return {
         "言": BuiltinFunction("言", _fn_言, variadic=True),
@@ -72,4 +99,7 @@ def make_builtins():
         "int": BuiltinFunction("int", _fn_int, arity=1),
         "float": BuiltinFunction("float", _fn_float, arity=1),
         "str": BuiltinFunction("str", _fn_str, arity=1),
+        "设键": BuiltinFunction("设键", _fn_设键, arity=3),
+        "有键": BuiltinFunction("有键", _fn_有键, arity=2),
+        "键列表": BuiltinFunction("键列表", _fn_键列表, arity=1),
     }

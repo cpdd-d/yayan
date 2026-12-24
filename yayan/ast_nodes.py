@@ -127,6 +127,12 @@ class ListLit(Node):
         self.elements = elements
 
 
+class DictLit(Node):
+    def __init__(self, pairs, line, col):
+        super().__init__(line, col)
+        self.pairs = pairs
+
+
 class Unary(Node):
     def __init__(self, op, operand, line, col):
         super().__init__(line, col)

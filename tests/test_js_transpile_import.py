@@ -30,8 +30,8 @@ EXAMPLE_SOURCE = (
 EXAMPLE_OUTPUT = program("42", "来自 JavaScript", "5", "第1号 第2号")
 V050_OUTPUT = program("3", "来自 JavaScript", "5", "第1号 第2号")
 
-JS_HEADER = "/* 本文件由雅言 v0.11.0 转译生成。 */\n"
-DECL_HEADER = "// 本文件由雅言 v0.11.0 自动生成的类型声明。\n"
+JS_HEADER = "/* 本文件由雅言 v0.12.0 转译生成。 */\n"
+DECL_HEADER = "// 本文件由雅言 v0.12.0 自动生成的类型声明。\n"
 
 
 def run_built_js(testcase, path):

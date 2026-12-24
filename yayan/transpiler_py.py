@@ -4,6 +4,7 @@ from .ast_nodes import (
     BoolLit,
     Call,
     Compare,
+    DictLit,
     ExprStmt,
     FloatLit,
     For,
@@ -95,10 +96,32 @@ class __yy_BuiltinFunction:
 
     def invoke(self, args):
         if not self.variadic and self.arity is not None and len(args) != self.arity:
-            __yy_fail(
+            raise globals()["__YayanRuntimeError"](
                 f"参数数量不符：{self.name} 需要 {self.arity} 个参数，实际为 {len(args)} 个"
             )
         return self.func(args)
+
+
+class __yy_Dict:
+    __slots__ = ("data",)
+
+    def __init__(self):
+        self.data = {}
+
+    def has(self, key):
+        return key in self.data
+
+    def get(self, key):
+        return self.data[key]
+
+    def set(self, key, value):
+        self.data[key] = value
+
+    def keys(self):
+        return list(self.data.keys())
+
+    def items(self):
+        return list(self.data.items())
 
 
 def __yy_child(parent):
@@ -121,6 +144,8 @@ def __yy_is_external(v):
         return False
     if type(v) in (int, float, bool, list) or isinstance(v, str):
         return False
+    if isinstance(v, __yy_Dict):
+        return False
     if isinstance(v, (__yy_UserFunction, __yy_BuiltinFunction)):
         return False
     return True
@@ -141,6 +166,8 @@ def __yy_type_name(v):
         return "bool"
     if type(v) is list:
         return "list"
+    if isinstance(v, __yy_Dict):
+        return "字典"
     if v is None:
         return "空"
     if isinstance(v, __yy_UserFunction):
@@ -178,6 +205,14 @@ def __yy_display(v):
         return "空"
     if type(v) is list:
         return "[" + ", ".join(__yy_repr_element(e) for e in v) + "]"
+    if isinstance(v, __yy_Dict):
+        if len(v.data) == 0:
+            return "{}"
+        parts = [
+            __yy_repr_element(k) + ": " + __yy_repr_element(val)
+            for k, val in v.items()
+        ]
+        return "{ " + ", ".join(parts) + " }"
     if isinstance(v, __yy_UserFunction):
         return f"<函数 {v.name}>"
     if isinstance(v, __yy_BuiltinFunction):
@@ -201,6 +236,8 @@ def __yy_check_type(v, type_name):
         ok = type(v) is bool
     elif type_name == "list":
         ok = type(v) is list
+    elif type_name == "字典":
+        ok = isinstance(v, __yy_Dict)
     elif type_name == "func":
         ok = isinstance(v, (__yy_UserFunction, __yy_BuiltinFunction)) or (
             __yy_is_external(v) and callable(v)
@@ -318,6 +355,15 @@ def __yy_values_equal(a, b):
             if not __yy_values_equal(x, y):
                 return False
         return True
+    if isinstance(a, __yy_Dict) and isinstance(b, __yy_Dict):
+        if len(a.data) != len(b.data):
+            return False
+        for key in a.keys():
+            if not b.has(key):
+                return False
+            if not __yy_values_equal(a.get(key), b.get(key)):
+                return False
+        return True
     if __yy_is_ref(a) or __yy_is_ref(b):
         return a is b
     return False
@@ -352,6 +398,12 @@ def __yy_compare(op, a, b):
 
 
 def __yy_index(obj, idx):
+    if isinstance(obj, __yy_Dict):
+        if type(idx) is not str:
+            __yy_fail(f"类型不符：字典键必须是字符串，实际为 {__yy_type_name(idx)}")
+        if not obj.has(idx):
+            __yy_fail(f"键不存在：{idx}")
+        return obj.get(idx)
     if type(obj) is list or isinstance(obj, str):
         if type(idx) is not int:
             __yy_fail(f"类型不符：索引必须是 int，实际为 {__yy_type_name(idx)}")
@@ -362,10 +414,22 @@ def __yy_index(obj, idx):
     __yy_fail(f"类型不符：只能对列表或字符串索引，实际为 {__yy_type_name(obj)}")
 
 
+def __yy_dict_lit(pairs):
+    result = __yy_Dict()
+    for key, value in pairs:
+        if type(key) is not str:
+            __yy_fail(f"类型不符：字典键必须是字符串，实际为 {__yy_type_name(key)}")
+        if result.has(key):
+            __yy_fail(f"字典键重复：{key}")
+        result.set(key, value)
+    return result
+
+
 def __yy_member(obj, name):
     if (
         type(obj) in (int, float, bool, list)
         or isinstance(obj, str)
+        or isinstance(obj, __yy_Dict)
         or obj is None
         or isinstance(obj, (__yy_UserFunction, __yy_BuiltinFunction))
     ):
@@ -391,6 +455,8 @@ def __yy_to_external_arg(v):
         return v
     if type(v) is list:
         return [__yy_to_external_arg(e) for e in v]
+    if isinstance(v, __yy_Dict):
+        return {k: __yy_to_external_arg(e) for k, e in v.items()}
     __yy_fail(f"类型不符：不能把 {__yy_type_name(v)} 传给外部函数")
 
 
@@ -487,6 +553,32 @@ def __yy_builtin_str(args):
     return __yy_display(args[0])
 
 
+def __yy_builtin_shejian(args):
+    target, key, value = args
+    if not isinstance(target, __yy_Dict):
+        __yy_fail("类型不符：设键 的第一个参数必须是字典")
+    if type(key) is not str:
+        __yy_fail("类型不符：设键 的键必须是字符串")
+    target.set(key, value)
+    return None
+
+
+def __yy_builtin_youjian(args):
+    target, key = args
+    if not isinstance(target, __yy_Dict):
+        __yy_fail("类型不符：有键 的第一个参数必须是字典")
+    if type(key) is not str:
+        __yy_fail("类型不符：有键 的键必须是字符串")
+    return target.has(key)
+
+
+def __yy_builtin_jianliebiao(args):
+    target = args[0]
+    if not isinstance(target, __yy_Dict):
+        __yy_fail("类型不符：键列表 的参数必须是字典")
+    return target.keys()
+
+
 def __yy_global_scope():
     bscope = __yy_Scope(is_builtin=True)
     bscope.values["言"] = __yy_Cell(
@@ -503,6 +595,15 @@ def __yy_global_scope():
     )
     bscope.values["str"] = __yy_Cell(
         __yy_BuiltinFunction("str", __yy_builtin_str, arity=1)
+    )
+    bscope.values["设键"] = __yy_Cell(
+        __yy_BuiltinFunction("设键", __yy_builtin_shejian, arity=3)
+    )
+    bscope.values["有键"] = __yy_Cell(
+        __yy_BuiltinFunction("有键", __yy_builtin_youjian, arity=2)
+    )
+    bscope.values["键列表"] = __yy_Cell(
+        __yy_BuiltinFunction("键列表", __yy_builtin_jianliebiao, arity=1)
     )
     return __yy_Scope(parent=bscope)
 '''
@@ -687,6 +788,16 @@ class _PyCompiler:
         if isinstance(node, ListLit):
             items = ", ".join(self.compile_expr(e, scope) for e in node.elements)
             return f"[{items}]"
+        if isinstance(node, DictLit):
+            pairs = ", ".join(
+                "("
+                + self.compile_expr(k, scope)
+                + ", "
+                + self.compile_expr(v, scope)
+                + ")"
+                for k, v in node.pairs
+            )
+            return f"__yy_dict_lit([{pairs}])"
         if isinstance(node, Unary):
             return f"__yy_neg({self.compile_expr(node.operand, scope)})"
         if isinstance(node, UnaryNot):

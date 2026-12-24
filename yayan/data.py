@@ -1,4 +1,4 @@
-"""v0.11 `.数据` 场景：CSV/TSV、表模型、表文本、JSON 读写、写文件与场景校验（见 18、19）。"""
+"""v0.11–v0.12 `.数据` 场景：CSV/TSV、表模型、表文本、JSON 读写、写文件与场景校验（见 18、19、20）。"""
 import json
 import math
 import os
@@ -15,6 +15,7 @@ from .ast_nodes import (
     While,
 )
 from .errors import YayanDataError
+from .values import YayanDict
 
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
@@ -336,12 +337,109 @@ def _fn_表文本(interp, args, node):
     return table_to_text(table)
 
 
+def _scan_json_duplicate_keys(text):
+    """在已通过 json.loads 校验的 JSON 文本中定位重复对象键（给出行列）。"""
+    n = len(text)
+    state = {"i": 0, "line": 1, "col": 1}
+
+    def advance():
+        ch = text[state["i"]]
+        state["i"] += 1
+        if ch == "\n":
+            state["line"] += 1
+            state["col"] = 1
+        else:
+            state["col"] += 1
+
+    def skip_ws():
+        while state["i"] < n and text[state["i"]] in " \t\r\n":
+            advance()
+
+    def parse_string():
+        start_line = state["line"]
+        start_col = state["col"]
+        start = state["i"]
+        advance()
+        while state["i"] < n:
+            ch = text[state["i"]]
+            if ch == "\\":
+                advance()
+                if state["i"] < n:
+                    advance()
+                continue
+            advance()
+            if ch == '"':
+                break
+        value = json.loads(text[start:state["i"]])
+        return value, start_line, start_col
+
+    def parse_value():
+        skip_ws()
+        ch = text[state["i"]]
+        if ch == '"':
+            parse_string()
+        elif ch == "{":
+            parse_object()
+        elif ch == "[":
+            parse_array()
+        else:
+            while state["i"] < n and text[state["i"]] not in ",]} \t\r\n":
+                advance()
+
+    def parse_object():
+        advance()
+        skip_ws()
+        if text[state["i"]] == "}":
+            advance()
+            return
+        seen = set()
+        while True:
+            skip_ws()
+            key, key_line, key_col = parse_string()
+            if key in seen:
+                raise _JsonContentError(
+                    f"JSON 解析失败：第 {key_line} 行第 {key_col} 列："
+                    f"对象键重复：{key}"
+                )
+            seen.add(key)
+            skip_ws()
+            advance()
+            parse_value()
+            skip_ws()
+            if text[state["i"]] == ",":
+                advance()
+                continue
+            advance()
+            return
+
+    def parse_array():
+        advance()
+        skip_ws()
+        if text[state["i"]] == "]":
+            advance()
+            return
+        while True:
+            parse_value()
+            skip_ws()
+            if text[state["i"]] == ",":
+                advance()
+                continue
+            advance()
+            return
+
+    skip_ws()
+    parse_value()
+
+
 def _parse_json_text(text):
     if text.strip() == "":
         raise _JsonContentError("JSON 解析失败：输入为空")
 
-    def _object_hook(_pairs):
-        raise _JsonContentError("暂不支持 JSON 对象（需要字典类型）")
+    def _object_pairs_hook(pairs):
+        result = YayanDict()
+        for key, value in pairs:
+            result.set(key, value)
+        return result
 
     def _parse_constant(token):
         raise _JsonContentError(f"JSON 解析失败：不允许非有限数字：{token}")
@@ -353,9 +451,9 @@ def _parse_json_text(text):
         return value
 
     try:
-        return json.loads(
+        value = json.loads(
             text,
-            object_pairs_hook=_object_hook,
+            object_pairs_hook=_object_pairs_hook,
             parse_constant=_parse_constant,
             parse_float=_parse_float,
         )
@@ -364,6 +462,8 @@ def _parse_json_text(text):
         raise _JsonContentError(
             f"JSON 解析失败：第 {exc.lineno} 行第 {exc.colno} 列：{reason}"
         )
+    _scan_json_duplicate_keys(text)
+    return value
 
 
 def _json_error_reason(text, exc):
@@ -408,7 +508,9 @@ def _read_json(interp, raw, node):
         data_error("JSON", exc.message, node, interp)
 
 
-def _validate_json_value(interp, value, node):
+def _validate_json_value(interp, value, node, active=None):
+    if active is None:
+        active = set()
     if value is None or type(value) is bool:
         return
     if type(value) is int:
@@ -424,8 +526,32 @@ def _validate_json_value(interp, value, node):
             data_error("JSON", "JSON 字符串包含无效的 Unicode 字符", node, interp)
         return
     if type(value) is list:
-        for item in value:
-            _validate_json_value(interp, item, node)
+        ident = id(value)
+        if ident in active:
+            data_error("JSON", "JSON 不支持循环引用", node, interp)
+        active.add(ident)
+        try:
+            for item in value:
+                _validate_json_value(interp, item, node, active)
+        finally:
+            active.discard(ident)
+        return
+    if isinstance(value, YayanDict):
+        ident = id(value)
+        if ident in active:
+            data_error("JSON", "JSON 不支持循环引用", node, interp)
+        active.add(ident)
+        try:
+            for key, item in value.items():
+                try:
+                    str(key).encode("utf-8")
+                except UnicodeEncodeError:
+                    data_error(
+                        "JSON", "JSON 字符串包含无效的 Unicode 字符", node, interp
+                    )
+                _validate_json_value(interp, item, node, active)
+        finally:
+            active.discard(ident)
         return
     data_error(
         "JSON",
@@ -435,12 +561,20 @@ def _validate_json_value(interp, value, node):
     )
 
 
+def _json_native(value):
+    if isinstance(value, YayanDict):
+        return {key: _json_native(item) for key, item in value.items()}
+    if type(value) is list:
+        return [_json_native(item) for item in value]
+    return value
+
+
 def json_to_text(interp, value, node):
-    """确定性 JSON 文本：2 空格缩进、LF、末尾一个 LF（见 19 §2.3）。"""
+    """确定性 JSON 文本：2 空格缩进、LF、末尾一个 LF（见 19 §2.3、20 §4.3）。"""
     _validate_json_value(interp, value, node)
     return (
         json.dumps(
-            value,
+            _json_native(value),
             ensure_ascii=False,
             indent=2,
             separators=(",", ": "),
