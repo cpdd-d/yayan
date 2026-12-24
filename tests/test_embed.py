@@ -262,7 +262,7 @@ class EmbedErrorTests(YayanCliMixin, unittest.TestCase):
             "            assert frag in text, (frag, text)",
             "        return exc",
             "    raise AssertionError('未抛出 ' + exc_type.__name__)",
-            "expect(yayan.YayanSuffixError, lambda: yayan.load(text_file), '错误[后缀]', '暂不支持的文件后缀：.txt', 'v0.10 支持 .雅言、.网页、.视觉、.数据')",
+            "expect(yayan.YayanSuffixError, lambda: yayan.load(text_file), '错误[后缀]', '暂不支持的文件后缀：.txt', 'v0.11 支持 .雅言、.网页、.视觉、.数据')",
             "expect(yayan.YayanSuffixError, lambda: yayan.load(no_suffix), '暂不支持的文件后缀：无后缀')",
             "expect(yayan.YayanUsageError, lambda: yayan.load(missing), '错误[用法]', '找不到文件')",
             "expect(yayan.YayanUsageError, lambda: yayan.load(bad_utf8), '文件不是有效的 UTF-8')",
@@ -331,7 +331,7 @@ class ExportsTests(YayanCliMixin, unittest.TestCase):
     def test_package_top_level_exports_and_version(self):
         code = program(
             "import yayan",
-            "assert yayan.__version__ == '0.10.0', yayan.__version__",
+            "assert yayan.__version__ == '0.11.0', yayan.__version__",
             "for name in ('load', 'YayanModule', 'YayanFunction', 'YayanError',",
             "             'YayanLexError', 'YayanSyntaxError', 'YayanRuntimeError',",
             "             'YayanSuffixError', 'YayanUsageError'):",

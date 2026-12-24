@@ -1,6 +1,10 @@
-"""v0.10 `.数据` 只读 MVP：CSV/TSV 读取、表模型、表文本与场景校验（见 18）。"""
+"""v0.11 `.数据` 场景：CSV/TSV、表模型、表文本、JSON 读写、写文件与场景校验（见 18、19）。"""
+import json
+import math
 import os
 import re
+import stat
+import tempfile
 
 from .ast_nodes import (
     For,
@@ -14,8 +18,28 @@ from .errors import YayanDataError
 
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
+_JSON_PARSE_REASONS = {
+    "Expecting value": "缺少值",
+    "Expecting ',' delimiter": "缺少逗号或括号",
+    "Expecting ':' delimiter": "缺少冒号",
+    "Expecting property name enclosed in double quotes": "缺少对象键",
+    "Unterminated string starting at": "字符串未闭合",
+    "Invalid control character at": "字符串含非法控制字符",
+    "Invalid \\escape": "转义序列无效",
+    "Invalid \\uXXXX escape": "Unicode 转义无效",
+    "Illegal trailing comma before end of array": "数组末尾存在多余逗号",
+    "Illegal trailing comma before end of object": "对象末尾存在多余逗号",
+    "Extra data": "值后存在多余内容",
+}
+
 
 class _CsvError(Exception):
+    def __init__(self, message):
+        super().__init__(message)
+        self.message = message
+
+
+class _JsonContentError(Exception):
     def __init__(self, message):
         super().__init__(message)
         self.message = message
@@ -96,17 +120,17 @@ def _is_absolute_path(raw):
     )
 
 
-def _resolve_data_path(interp, raw, node):
+def _resolve_data_path(interp, raw, node, kind="读表"):
     if raw == "":
-        data_error("读表", "路径错误：路径不能为空", node, interp)
+        data_error(kind, "路径错误：路径不能为空", node, interp)
     if "://" in raw:
-        data_error("读表", f"路径错误：不支持 URL 路径：{raw}", node, interp)
+        data_error(kind, f"路径错误：不支持 URL 路径：{raw}", node, interp)
     if _is_absolute_path(raw):
-        data_error("读表", f"路径错误：不允许使用绝对路径：{raw}", node, interp)
+        data_error(kind, f"路径错误：不允许使用绝对路径：{raw}", node, interp)
     parts = raw.replace("\\", "/").split("/")
     if ".." in parts:
         data_error(
-            "读表",
+            kind,
             f"路径错误：不允许使用上级目录（..）逃逸：{raw}",
             node,
             interp,
@@ -119,14 +143,14 @@ def _resolve_data_path(interp, raw, node):
         common = os.path.commonpath([base, target_real])
     except ValueError:
         data_error(
-            "读表",
+            kind,
             f"路径错误：不允许访问源文件目录之外的文件：{raw}",
             node,
             interp,
         )
     if common != base:
         data_error(
-            "读表",
+            kind,
             f"路径错误：不允许访问源文件目录之外的文件：{raw}",
             node,
             interp,
@@ -249,17 +273,18 @@ def _validate_table(interp, fn_name, value, node):
     return [list(header)] + rows
 
 
-def _escape_cell(cell):
+def _escape_cell(cell, delimiter=","):
     text = str(cell)
-    if any(ch in text for ch in (",", '"', "\n", "\r")):
+    if any(ch in text for ch in (delimiter, '"', "\n", "\r")):
         return '"' + text.replace('"', '""') + '"'
     return text
 
 
-def table_to_text(table):
-    """确定性 CSV 文本：逗号分隔、LF 连接、末尾不带换行（见 18 §2.4）。"""
+def table_to_text(table, delimiter=","):
+    """确定性分隔文本：按分隔符连接、LF 连接、末尾不带换行（见 18 §2.4、19 §3.2）。"""
     return "\n".join(
-        ",".join(_escape_cell(cell) for cell in row) for row in table
+        delimiter.join(_escape_cell(cell, delimiter) for cell in row)
+        for row in table
     )
 
 
@@ -311,11 +336,250 @@ def _fn_表文本(interp, args, node):
     return table_to_text(table)
 
 
+def _parse_json_text(text):
+    if text.strip() == "":
+        raise _JsonContentError("JSON 解析失败：输入为空")
+
+    def _object_hook(_pairs):
+        raise _JsonContentError("暂不支持 JSON 对象（需要字典类型）")
+
+    def _parse_constant(token):
+        raise _JsonContentError(f"JSON 解析失败：不允许非有限数字：{token}")
+
+    def _parse_float(raw):
+        value = float(raw)
+        if not math.isfinite(value):
+            raise _JsonContentError("JSON 解析失败：数字超出可表示范围")
+        return value
+
+    try:
+        return json.loads(
+            text,
+            object_pairs_hook=_object_hook,
+            parse_constant=_parse_constant,
+            parse_float=_parse_float,
+        )
+    except json.JSONDecodeError as exc:
+        reason = _json_error_reason(text, exc)
+        raise _JsonContentError(
+            f"JSON 解析失败：第 {exc.lineno} 行第 {exc.colno} 列：{reason}"
+        )
+
+
+def _json_error_reason(text, exc):
+    if exc.msg == "Expecting value":
+        pos = exc.pos
+        back = pos - 1
+        while back >= 0 and text[back] in " \t\r\n":
+            back -= 1
+        if (
+            back >= 0
+            and text[back] == ","
+            and pos < len(text)
+            and text[pos] in "]}"
+        ):
+            if text[pos] == "]":
+                return "数组末尾存在多余逗号"
+            return "对象末尾存在多余逗号"
+    return _JSON_PARSE_REASONS.get(exc.msg, "JSON 语法无效")
+
+
+def _read_json(interp, raw, node):
+    target = _resolve_data_path(interp, raw, node, "读JSON")
+    try:
+        with open(target, "rb") as f:
+            data = f.read()
+    except FileNotFoundError:
+        data_error("读JSON", f"读JSON失败：找不到文件：{raw}", node, interp)
+    except OSError:
+        data_error("读JSON", f"读JSON失败：无法读取文件：{raw}", node, interp)
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        data_error(
+            "读JSON",
+            f"读JSON失败：文件不是有效的 UTF-8：{raw}",
+            node,
+            interp,
+        )
+    try:
+        return _parse_json_text(text)
+    except _JsonContentError as exc:
+        data_error("JSON", exc.message, node, interp)
+
+
+def _validate_json_value(interp, value, node):
+    if value is None or type(value) is bool:
+        return
+    if type(value) is int:
+        return
+    if type(value) is float:
+        if not math.isfinite(value):
+            data_error("JSON", "JSON 不支持非有限数字", node, interp)
+        return
+    if isinstance(value, str):
+        try:
+            str(value).encode("utf-8")
+        except UnicodeEncodeError:
+            data_error("JSON", "JSON 字符串包含无效的 Unicode 字符", node, interp)
+        return
+    if type(value) is list:
+        for item in value:
+            _validate_json_value(interp, item, node)
+        return
+    data_error(
+        "JSON",
+        f"JSON 不支持的值类型：{interp.type_name(value)}",
+        node,
+        interp,
+    )
+
+
+def json_to_text(interp, value, node):
+    """确定性 JSON 文本：2 空格缩进、LF、末尾一个 LF（见 19 §2.3）。"""
+    _validate_json_value(interp, value, node)
+    return (
+        json.dumps(
+            value,
+            ensure_ascii=False,
+            indent=2,
+            separators=(",", ": "),
+            allow_nan=False,
+        )
+        + "\n"
+    )
+
+
+def _atomic_write(interp, raw, target, data, kind, node):
+    if os.path.isdir(target):
+        data_error(kind, f"{kind}失败：目标是目录：{raw}", node, interp)
+    parent = os.path.dirname(target)
+    if not os.path.exists(parent):
+        data_error(kind, f"{kind}失败：父目录不存在：{raw}", node, interp)
+    if not os.path.isdir(parent):
+        data_error(kind, f"{kind}失败：无法写入文件：{raw}", node, interp)
+    tmp_path = None
+    try:
+        fd, tmp_path = tempfile.mkstemp(
+            prefix=".yayan-", suffix=".tmp", dir=parent
+        )
+        try:
+            f = os.fdopen(fd, "wb")
+        except OSError:
+            os.close(fd)
+            raise
+        with f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        mode = 0o644
+        try:
+            st = os.stat(target)
+            if stat.S_ISREG(st.st_mode):
+                mode = stat.S_IMODE(st.st_mode)
+        except OSError:
+            pass
+        try:
+            os.chmod(tmp_path, mode)
+        except OSError:
+            pass
+        os.replace(tmp_path, target)
+        tmp_path = None
+    except OSError:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        data_error(kind, f"{kind}失败：无法写入文件：{raw}", node, interp)
+
+
+def _fn_读JSON(interp, args, node):
+    _check_arity(interp, "读JSON", args, 1, node)
+    raw = args[0]
+    if not isinstance(raw, str):
+        data_error(
+            "读JSON", "类型不符：读JSON 的路径必须是字符串", node, interp
+        )
+    return _read_json(interp, str(raw), node)
+
+
+def _fn_写JSON(interp, args, node):
+    _check_arity(interp, "写JSON", args, 2, node)
+    raw = args[0]
+    if not isinstance(raw, str):
+        data_error(
+            "写JSON", "类型不符：写JSON 的路径必须是字符串", node, interp
+        )
+    raw = str(raw)
+    target = _resolve_data_path(interp, raw, node, "写JSON")
+    if raw.endswith(("/", "\\")):
+        data_error("写JSON", f"写JSON失败：目标是目录：{raw}", node, interp)
+    text = json_to_text(interp, args[1], node)
+    _atomic_write(interp, raw, target, text.encode("utf-8"), "写JSON", node)
+    return None
+
+
+def _fn_写文本(interp, args, node):
+    _check_arity(interp, "写文本", args, 2, node)
+    raw = args[0]
+    if not isinstance(raw, str):
+        data_error(
+            "写文本", "类型不符：写文本 的路径必须是字符串", node, interp
+        )
+    text = args[1]
+    if not isinstance(text, str):
+        data_error(
+            "写文本", "类型不符：写文本 的文本必须是字符串", node, interp
+        )
+    raw = str(raw)
+    target = _resolve_data_path(interp, raw, node, "写文本")
+    if raw.endswith(("/", "\\")):
+        data_error("写文本", f"写文本失败：目标是目录：{raw}", node, interp)
+    try:
+        data = str(text).encode("utf-8")
+    except UnicodeEncodeError:
+        data_error("写文本", f"写文本失败：无法写入文件：{raw}", node, interp)
+    _atomic_write(interp, raw, target, data, "写文本", node)
+    return None
+
+
+def _fn_写表(interp, args, node):
+    _check_arity(interp, "写表", args, 2, node)
+    raw = args[0]
+    if not isinstance(raw, str):
+        data_error(
+            "写表", "类型不符：写表 的路径必须是字符串", node, interp
+        )
+    raw = str(raw)
+    target = _resolve_data_path(interp, raw, node, "写表")
+    if raw.endswith(("/", "\\")):
+        data_error("写表", f"写表失败：目标是目录：{raw}", node, interp)
+    ext = os.path.splitext(raw)[1]
+    if ext not in (".csv", ".tsv"):
+        shown = ext if ext else "无后缀"
+        data_error(
+            "写表",
+            f"写表失败：不支持的文件后缀：{shown}（仅支持 .csv 与 .tsv）：{raw}",
+            node,
+            interp,
+        )
+    table = _validate_table(interp, "写表", args[1], node)
+    delimiter = "," if ext == ".csv" else "\t"
+    text = table_to_text(table, delimiter) + "\n"
+    _atomic_write(interp, raw, target, text.encode("utf-8"), "写表", node)
+    return None
+
+
 DATA_FNS = {
     "读表": _fn_读表,
     "列": _fn_列,
     "数据": _fn_数据,
     "表文本": _fn_表文本,
+    "读JSON": _fn_读JSON,
+    "写JSON": _fn_写JSON,
+    "写文本": _fn_写文本,
+    "写表": _fn_写表,
 }
 
 

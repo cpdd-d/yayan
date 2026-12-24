@@ -146,7 +146,7 @@ class DataSuffixAndIsolationTests(_DataMixin, unittest.TestCase):
                     res,
                     "后缀",
                     "暂不支持的文件后缀",
-                    "v0.10 支持 .雅言、.网页、.视觉、.数据",
+                    "v0.11 支持 .雅言、.网页、.视觉、.数据",
                 )
 
     def test_other_scenarios_do_not_see_data_builtins(self):
