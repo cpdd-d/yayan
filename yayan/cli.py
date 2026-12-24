@@ -1,4 +1,4 @@
-"""命令行入口（雅言 v0.8）。"""
+"""命令行入口（雅言 v0.9）。"""
 import os
 import sys
 
@@ -9,6 +9,7 @@ from .interpreter import Interpreter
 from .transpiler import declarations, transpile
 from .transpiler_py import transpile_python
 from .version import MAJOR_MINOR, VERSION
+from .visual import prepare_scenario_program
 
 USAGE = """用法: python -m yayan <命令> [参数]
 
@@ -221,6 +222,7 @@ def main(argv=None):
         try:
             tokens = Lexer(text, filename=path).tokenize()
             program = Parser(tokens, filename=path).parse()
+            program = prepare_scenario_program(program, path, scenario)
         except YayanError as exc:
             _stderr(exc.format())
             return 1

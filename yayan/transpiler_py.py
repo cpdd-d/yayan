@@ -10,6 +10,7 @@ from .ast_nodes import (
     FuncDef,
     If,
     ImportStmt,
+    VisualImport,
     Index,
     IntLit,
     ListLit,
@@ -663,6 +664,8 @@ class _PyCompiler:
                 f"{_py_string(stmt.alias)})"
             )
             return
+        if isinstance(stmt, VisualImport):
+            self.error(f"暂不支持转译：引入场景文件（{stmt.module}）", stmt)
         if isinstance(stmt, ExprStmt):
             self.emit(self.compile_expr(stmt.expr, scope))
             return

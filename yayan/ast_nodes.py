@@ -5,6 +5,7 @@ class Node:
     def __init__(self, line, col):
         self.line = line
         self.col = col
+        self.filename = None
 
 
 class Program(Node):
@@ -69,6 +70,14 @@ class ImportStmt(Node):
         super().__init__(line, col)
         self.module = module
         self.alias = alias
+
+
+class VisualImport(Node):
+    """v0.9 `.视觉` 编译期引入：`引 "<路径>.视觉";`（不带别名）。"""
+
+    def __init__(self, module, line, col):
+        super().__init__(line, col)
+        self.module = module
 
 
 class ExprStmt(Node):

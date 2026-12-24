@@ -7,6 +7,7 @@ from .interpreter import Interpreter, UserFunction
 from .lexer import Lexer
 from .parser import Parser
 from .version import MAJOR_MINOR
+from .visual import prepare_scenario_program
 
 _SUFFIXES = {".雅言": None, ".网页": "网页", ".视觉": "视觉"}
 
@@ -92,6 +93,7 @@ def load(path, *, stdout=None):
     program = Parser(
         Lexer(text, filename=raw_path).tokenize(), filename=raw_path
     ).parse()
+    program = prepare_scenario_program(program, raw_path, _SUFFIXES[ext])
     interp = Interpreter(filename=raw_path, scenario=_SUFFIXES[ext])
     if stdout is not None:
         interp.stdout = stdout

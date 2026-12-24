@@ -17,6 +17,7 @@ from .ast_nodes import (
     Logical,
     Member,
     Name,
+    Node,
     NoneLit,
     Program,
     Return,
@@ -24,12 +25,23 @@ from .ast_nodes import (
     Unary,
     UnaryNot,
     VarDecl,
+    VisualImport,
     While,
 )
 from .errors import YayanSyntaxError
 
 
 TYPE_NAMES = {"int", "float", "str", "bool", "list", "func", "any"}
+
+
+def _attach_filename(node, filename):
+    if isinstance(node, Node):
+        node.filename = filename
+        for value in vars(node).values():
+            _attach_filename(value, filename)
+    elif isinstance(node, (list, tuple)):
+        for item in node:
+            _attach_filename(item, filename)
 
 
 class Parser:
@@ -81,7 +93,10 @@ class Parser:
         while not self.at_end():
             stmts.append(self.parse_statement())
             self.finish_statement()
-        return Program(stmts)
+        program = Program(stmts)
+        if self.filename is not None:
+            _attach_filename(program, self.filename)
+        return program
 
     def parse_block(self):
         t = self.expect("LBRACE", "「{」")
@@ -209,7 +224,9 @@ class Parser:
         if mod_tok.kind != "STRING":
             self.error("期望 字符串模块名", mod_tok)
         self.advance()
-        self.expect("为", "「为」")
+        if self.peek().kind != "为":
+            return VisualImport(mod_tok.value, t.line, t.col)
+        self.advance()
         alias = self.expect_ident("标识符")
         return ImportStmt(mod_tok.value, alias, t.line, t.col)
 

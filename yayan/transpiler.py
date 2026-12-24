@@ -12,6 +12,7 @@ from .ast_nodes import (
     FuncDef,
     If,
     ImportStmt,
+    VisualImport,
     Index,
     IntLit,
     ListLit,
@@ -948,6 +949,8 @@ class _Compiler:
                     stmt,
                 )
             self.error(f"暂不支持转译：引入 Python 模块（{module}）", stmt)
+        if isinstance(stmt, VisualImport):
+            self.error(f"暂不支持转译：引入场景文件（{stmt.module}）", stmt)
         if isinstance(stmt, ExprStmt):
             self.emit(f"{self.compile_expr(stmt.expr, scope)};")
             return

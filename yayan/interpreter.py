@@ -28,6 +28,7 @@ from .ast_nodes import (
     Unary,
     UnaryNot,
     VarDecl,
+    VisualImport,
     While,
 )
 from .builtins import BuiltinFunction, make_builtins
@@ -42,6 +43,7 @@ from .jsbridge import (
 from .lexer import Lexer
 from .parser import Parser
 from .scenario_builtins import HtmlFragment, escape_html, make_scenario_builtins
+from .visual import prepare_visual_program
 
 
 class Cell:
@@ -76,11 +78,12 @@ class Scope:
 
 
 class UserFunction:
-    def __init__(self, name, params, body, closure):
+    def __init__(self, name, params, body, closure, filename=None):
         self.name = name
         self.params = params
         self.body = body
         self.closure = closure
+        self.filename = filename
 
 
 class ReturnSignal(Exception):
@@ -146,17 +149,20 @@ class Interpreter:
             self._js_runtime = JsRuntime(enable_ts=True)
         return self._js_runtime
 
-    def _source_dir(self):
+    def _source_dir(self, node=None):
+        filename = getattr(node, "filename", None) if node is not None else None
+        if not filename:
+            filename = self.filename
         return (
-            os.path.dirname(os.path.abspath(self.filename))
-            if self.filename
+            os.path.dirname(os.path.abspath(filename))
+            if filename
             else os.getcwd()
         )
 
-    def _resolve_relative_path(self, name):
+    def _resolve_relative_path(self, name, node=None):
         if os.path.isabs(name):
             return os.path.normpath(name)
-        return os.path.normpath(os.path.join(self._source_dir(), name))
+        return os.path.normpath(os.path.join(self._source_dir(node), name))
 
     def write_line(self, text):
         print(text, file=self.stdout)
@@ -166,7 +172,8 @@ class Interpreter:
 
     def runtime(self, message, node=None):
         if node is not None:
-            raise YayanRuntimeError(message, node.line, node.col, self.filename)
+            filename = getattr(node, "filename", None) or self.filename
+            raise YayanRuntimeError(message, node.line, node.col, filename)
         raise YayanRuntimeError(message, filename=self.filename)
 
     def display(self, v):
@@ -324,7 +331,13 @@ class Interpreter:
                 iter_scope.values[stmt.var] = Cell(item)
                 self.execute_statements(stmt.body.stmts, iter_scope)
         elif isinstance(stmt, FuncDef):
-            fn = UserFunction(stmt.name, stmt.params, stmt.body, scope)
+            fn = UserFunction(
+                stmt.name,
+                stmt.params,
+                stmt.body,
+                scope,
+                getattr(stmt, "filename", None) or self.filename,
+            )
             self.bind_value(scope, stmt.name, fn, None, stmt)
         elif isinstance(stmt, Return):
             if not self.frames:
@@ -333,6 +346,8 @@ class Interpreter:
             raise ReturnSignal(value)
         elif isinstance(stmt, ImportStmt):
             self.execute_import(stmt, scope)
+        elif isinstance(stmt, VisualImport):
+            self.runtime(f"内部错误：未展开的视觉引入：{stmt.module}", stmt)
         else:
             self.runtime("内部错误：未知语句", stmt)
 
@@ -388,7 +403,7 @@ class Interpreter:
             self.runtime(f"{prefix}文件不是有效的 UTF-8：{name}", stmt)
 
     def import_js_module(self, name, stmt):
-        path = self._resolve_relative_path(name)
+        path = self._resolve_relative_path(name, stmt)
         prefix = "引入 JavaScript 文件失败："
         self._validate_module_file(name, path, prefix, stmt)
         try:
@@ -398,7 +413,7 @@ class Interpreter:
             self.runtime(f"{prefix}{exc}", stmt)
 
     def import_es_module(self, name, stmt):
-        path = self._resolve_relative_path(name)
+        path = self._resolve_relative_path(name, stmt)
         prefix = "引入 JavaScript 文件失败："
         self._validate_module_file(name, path, prefix, stmt)
         try:
@@ -417,7 +432,7 @@ class Interpreter:
         ts_kind, _ = detect_typescript_runtime()
         if ts_kind is None:
             self.runtime(f"{prefix}缺少 TypeScript 运行时（需要 tsx 或 ts-node）", stmt)
-        path = self._resolve_relative_path(name)
+        path = self._resolve_relative_path(name, stmt)
         self._validate_module_file(name, path, prefix, stmt)
         try:
             runtime = self._get_js_runtime(want_ts=True)
@@ -462,12 +477,12 @@ class Interpreter:
         if runtime.engine != "node":
             self.runtime(f"{prefix}cscript 运行时不支持引入 npm 包：{name}", stmt)
         try:
-            return runtime.load_npm_package(package, self._source_dir())
+            return runtime.load_npm_package(package, self._source_dir(stmt))
         except JsBridgeError as exc:
             self.runtime(f"{prefix}{exc}", stmt)
 
     def import_style(self, name, stmt):
-        path = self._resolve_relative_path(name)
+        path = self._resolve_relative_path(name, stmt)
         try:
             with open(path, "rb") as f:
                 data = f.read()
@@ -479,6 +494,7 @@ class Interpreter:
             self.runtime(f"引入样式文件失败：文件不是有效的 UTF-8：{name}", stmt)
         tokens = Lexer(text, filename=path).tokenize()
         program = Parser(tokens, filename=path).parse()
+        program = prepare_visual_program(program, path)
         buffer = io.StringIO()
         child = Interpreter(filename=path, scenario="视觉")
         child.stdout = buffer
@@ -675,10 +691,11 @@ class Interpreter:
             try:
                 self.execute_statements(fn.body.stmts, scope)
             except RecursionError:
+                filename = fn.filename or self.filename
                 if node is None:
-                    raise YayanRuntimeError("调用嵌套过深", filename=self.filename)
+                    raise YayanRuntimeError("调用嵌套过深", filename=filename)
                 raise YayanRuntimeError(
-                    "调用嵌套过深", node.line, node.col, self.filename
+                    "调用嵌套过深", node.line, node.col, filename
                 )
             return None
         except ReturnSignal as sig:
