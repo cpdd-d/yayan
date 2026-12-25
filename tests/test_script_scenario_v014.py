@@ -135,7 +135,7 @@ class VersionHelpAndSuffixTests(WriteCliMixin, unittest.TestCase):
     def test_version_is_0_14_0(self):
         self.require_impl()
         res = self.run_cli("version")
-        self.assert_ok(res, "雅言 v0.17.0\n")
+        self.assert_ok(res, "雅言 v0.18.0\n")
 
     def test_help_lists_allow_write_and_script_usage(self):
         self.require_impl()
@@ -152,7 +152,7 @@ class VersionHelpAndSuffixTests(WriteCliMixin, unittest.TestCase):
             res,
             "后缀",
             "暂不支持的文件后缀",
-            "v0.17 支持 .雅言、.网页、.视觉、.数据、.脚本、.组件",
+            "v0.18 支持 .雅言、.网页、.视觉、.数据、.脚本、.组件",
         )
 
     def test_build_and_build_python_still_reject_script(self):

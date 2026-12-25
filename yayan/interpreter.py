@@ -27,6 +27,7 @@ from .ast_nodes import (
     Name,
     NoneLit,
     Return,
+    SlotCall,
     StringLit,
     Unary,
     UnaryNot,
@@ -146,6 +147,8 @@ class Interpreter:
         self.global_scope = Scope(parent=self.builtin_scope)
         self.frames = []
         self._component_depth = 0
+        self._slot_frames = []
+        self._in_slot_code = False
         self._js_runtime = None
         self._program_uses_ts = False
 
@@ -604,6 +607,8 @@ class Interpreter:
             return self.eval_call(node, scope)
         if isinstance(node, ComponentUse):
             return self.eval_component_use(node, scope)
+        if isinstance(node, SlotCall):
+            return self.eval_slot_call(node, scope)
         if isinstance(node, Index):
             return self.eval_index(node, scope)
         if isinstance(node, Member):
@@ -761,8 +766,25 @@ class Interpreter:
         info = node.resolved
         if info is None:
             self.runtime(f"内部错误：未解析的组件使用：{node.name}", node)
-        arg_values = []
-        for arg_node, param_name in zip(node.args, info.params):
+        bound_names = getattr(node, "bound_names", None)
+        if bound_names is None or len(bound_names) != (
+            len(node.args) + len(node.named_args)
+        ):
+            ordered = [(arg, name) for arg, name in zip(node.args, info.params)]
+            for named_arg in node.named_args:
+                if named_arg.name in info.params:
+                    ordered.append((named_arg.expr, named_arg.name))
+        else:
+            ordered = [
+                (arg, name)
+                for arg, name in zip(node.args, bound_names[: len(node.args)])
+            ]
+            for named_arg, name in zip(
+                node.named_args, bound_names[len(node.args) :]
+            ):
+                ordered.append((named_arg.expr, name))
+        arg_values = {}
+        for arg_node, param_name in ordered:
             value = self.eval(arg_node, scope)
             if not isinstance(value, str):
                 self.runtime(
@@ -770,12 +792,18 @@ class Interpreter:
                     f"实际为 {self.type_name(value)}",
                     node,
                 )
-            arg_values.append(ComponentParam(str(value)))
+            arg_values[param_name] = ComponentParam(str(value))
         comp_scope = Scope(parent=self.builtin_scope)
-        for param_name, value in zip(info.params, arg_values):
-            comp_scope.values[param_name] = Cell(value)
+        for param_name in info.params:
+            comp_scope.values[param_name] = Cell(arg_values[param_name])
+        slot_provider = (
+            (node.slot, scope) if node.slot is not None else None
+        )
+        previous_in_slot = self._in_slot_code
+        self._in_slot_code = False
         self.frames.append(info.name)
         self._component_depth += 1
+        self._slot_frames.append(slot_provider)
         no_value = object()
         last_value = no_value
         try:
@@ -794,11 +822,117 @@ class Interpreter:
                     "调用嵌套过深", node.line, node.col, filename
                 )
         finally:
+            self._slot_frames.pop()
             self._component_depth -= 1
             self.frames.pop()
+            self._in_slot_code = previous_in_slot
         if last_value is no_value:
             return ""
         return last_value
+
+    def eval_slot_call(self, node, scope):
+        if self._in_slot_code:
+            self.runtime(
+                "插槽片段内不允许调用 插槽()（不支持插槽转发）", node
+            )
+        if not self._slot_frames:
+            self.runtime("插槽() 只能出现在组件体内", node)
+        provider = self._slot_frames[-1]
+        if provider is None:
+            return HtmlFragment("")
+        slot_node, caller_scope = provider
+        if slot_node is None:
+            return HtmlFragment("")
+        return self.render_slot(slot_node, caller_scope)
+
+    def render_slot(self, slot_node, caller_scope):
+        previous_in_slot = self._in_slot_code
+        self._in_slot_code = True
+        try:
+            parts = []
+            scope = Scope(parent=caller_scope)
+            self._execute_slot_stmts(slot_node.stmts, scope, parts)
+            return HtmlFragment("".join(parts))
+        finally:
+            self._in_slot_code = previous_in_slot
+
+    def _execute_slot_stmts(self, stmts, scope, parts):
+        for stmt in stmts:
+            if isinstance(stmt, ExprStmt):
+                value = self.eval(stmt.expr, scope)
+                if value is None:
+                    continue
+                if isinstance(value, HtmlFragment):
+                    parts.append(str(value))
+                elif isinstance(value, ComponentParam):
+                    parts.append(escape_text(str(value)))
+                elif isinstance(value, str):
+                    parts.append(str(value))
+                else:
+                    self.runtime(
+                        f"类型不符：插槽片段的内容必须是字符串，实际为 {self.type_name(value)}",
+                        stmt.expr,
+                    )
+            elif isinstance(stmt, If):
+                cond = self.eval(stmt.cond, scope)
+                if type(cond) is not bool:
+                    self.runtime("条件必须为布尔值", stmt.cond)
+                if cond:
+                    self._execute_slot_stmts(
+                        stmt.then_block.stmts, Scope(parent=scope), parts
+                    )
+                elif stmt.else_block is not None:
+                    self._execute_slot_stmts(
+                        stmt.else_block.stmts, Scope(parent=scope), parts
+                    )
+            elif isinstance(stmt, While):
+                while True:
+                    cond = self.eval(stmt.cond, scope)
+                    if type(cond) is not bool:
+                        self.runtime("条件必须为布尔值", stmt.cond)
+                    if not cond:
+                        break
+                    self._execute_slot_stmts(
+                        stmt.body.stmts, Scope(parent=scope), parts
+                    )
+            elif isinstance(stmt, For):
+                iterable = self.eval(stmt.iterable, scope)
+                if type(iterable) is list:
+                    items = iterable
+                elif isinstance(iterable, str):
+                    items = list(iterable)
+                else:
+                    self.runtime("只能遍历列表或字符串", stmt.iterable)
+                for item in items:
+                    iter_scope = Scope(parent=scope)
+                    iter_scope.values[stmt.var] = Cell(item)
+                    self._execute_slot_stmts(
+                        stmt.body.stmts, iter_scope, parts
+                    )
+            elif isinstance(stmt, VarDecl):
+                value = self.eval(stmt.value, scope)
+                self.bind_value(scope, stmt.name, value, stmt.annotation, stmt)
+            elif isinstance(stmt, FuncDef):
+                fn = UserFunction(
+                    stmt.name,
+                    stmt.params,
+                    stmt.body,
+                    scope,
+                    getattr(stmt, "filename", None) or self.filename,
+                )
+                self.bind_value(scope, stmt.name, fn, None, stmt)
+            elif isinstance(stmt, Return):
+                self.runtime("插槽片段内不允许使用 返", stmt)
+            elif isinstance(stmt, ComponentDef):
+                self.runtime(
+                    f"内部错误：未展开的组件定义：{stmt.name}", stmt
+                )
+            elif isinstance(stmt, ImportStmt):
+                self.execute_import(stmt, scope)
+            elif isinstance(stmt, VisualImport):
+                self.runtime(f"内部错误：未展开的视觉引入：{stmt.module}", stmt)
+            else:
+                self.runtime("内部错误：未知语句", stmt)
 
     def call_user(self, fn, args, node):
         scope = Scope(parent=fn.closure)

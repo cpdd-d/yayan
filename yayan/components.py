@@ -7,6 +7,8 @@ from .ast_nodes import (
     ImportStmt,
     Node,
     Program,
+    Return,
+    SlotCall,
     VisualImport,
 )
 from .errors import YayanSyntaxError
@@ -43,7 +45,7 @@ def iter_nodes(obj):
 
 
 class ComponentInfo:
-    def __init__(self, name, params, body, filename, line, col):
+    def __init__(self, name, params, body, filename, line, col, has_slot=False):
         self.name = name
         self.params = params
         self.body = body
@@ -51,6 +53,7 @@ class ComponentInfo:
         self.line = line
         self.col = col
         self.table = None
+        self.has_slot = has_slot
 
 
 class _Unit:
@@ -129,12 +132,54 @@ class _Analyzer:
 
     # ---------- 文件结构校验 ----------
 
-    def _walk_nested_component_checks(self, root, filename, mode):
-        """检查嵌套组件定义、嵌套引入与组件文件中的非法语句。"""
-        for node in iter_nodes(root):
+    @staticmethod
+    def _child_nodes(node):
+        for key, value in vars(node).items():
+            if key == "resolved":
+                continue
+            if isinstance(value, Node):
+                yield value
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    if isinstance(item, Node):
+                        yield item
+
+    def _walk_structure(
+        self,
+        root,
+        filename,
+        mode,
+        *,
+        in_body=False,
+        in_slot=False,
+        slot_state=None,
+    ):
+        """检查嵌套组件/引入、插槽位置与插槽片段禁用项。"""
+
+        def visit(node):
             if isinstance(node, ComponentDef):
+                if in_slot:
+                    _error("插槽片段内不允许定义组件", node, filename)
                 _error("组件定义只能位于文件顶层", node, filename)
-            elif isinstance(node, VisualImport):
+            if isinstance(node, SlotCall):
+                if in_slot:
+                    _error(
+                        "插槽片段内不允许调用 插槽()（不支持插槽转发）",
+                        node,
+                        filename,
+                    )
+                if not in_body:
+                    _error("插槽() 只能出现在组件体内", node, filename)
+                if slot_state is not None:
+                    slot_state["count"] += 1
+                    if slot_state["count"] > 1:
+                        _error(
+                            "插槽() 在组件体内最多只能出现一次",
+                            node,
+                            filename,
+                        )
+                return
+            if isinstance(node, VisualImport):
                 spec = node.module
                 if spec.endswith(".组件"):
                     _error(
@@ -145,7 +190,7 @@ class _Analyzer:
                 if mode == "component":
                     _error(self._component_file_import_message(spec), node, filename)
                 _error(f"仅 .视觉 文件支持视觉引入：{spec}", node, filename)
-            elif isinstance(node, ImportStmt):
+            if isinstance(node, ImportStmt):
                 module = node.module
                 if mode == "component":
                     _error(
@@ -155,6 +200,27 @@ class _Analyzer:
                     _error(
                         self._alias_import_message(module, False), node, filename
                     )
+            if isinstance(node, Return) and in_slot:
+                _error("插槽片段内不允许使用 返", node, filename)
+            if isinstance(node, ComponentUse):
+                for arg in node.args:
+                    visit(arg)
+                for named_arg in node.named_args:
+                    visit(named_arg.expr)
+                if node.slot is not None:
+                    self._walk_structure(
+                        node.slot,
+                        filename,
+                        mode,
+                        in_body=False,
+                        in_slot=True,
+                        slot_state=None,
+                    )
+                return
+            for child in self._child_nodes(node):
+                visit(child)
+
+        visit(root)
 
     def _validate_component_unit(self, program, path):
         imports = []
@@ -180,8 +246,19 @@ class _Analyzer:
             elif isinstance(stmt, ComponentDef):
                 seen_def = True
                 local_defs.append(stmt)
-                self._walk_nested_component_checks(stmt.body, path, "component")
+                slot_state = {"count": 0}
+                self._walk_structure(
+                    stmt.body,
+                    path,
+                    "component",
+                    in_body=True,
+                    slot_state=slot_state,
+                )
+                stmt.slot_count = slot_state["count"]
             else:
+                for node in iter_nodes(stmt):
+                    if isinstance(node, SlotCall):
+                        _error("插槽() 只能出现在组件体内", node, path)
                 _error(
                     '组件文件不允许页面内容或普通语句（仅允许 引 "<路径>.组件"; 与 组件 定义）',
                     stmt,
@@ -232,12 +309,18 @@ class _Analyzer:
                     )
                 seen_names.add(stmt.name)
                 local_defs.append(stmt)
-                self._walk_nested_component_checks(
-                    stmt.body, path, "web"
+                slot_state = {"count": 0}
+                self._walk_structure(
+                    stmt.body,
+                    path,
+                    "web",
+                    in_body=True,
+                    slot_state=slot_state,
                 )
+                stmt.slot_count = slot_state["count"]
             else:
                 seen_content = True
-                self._walk_nested_component_checks(stmt, path, "web")
+                self._walk_structure(stmt, path, "web", in_body=False)
         return imports, local_defs
 
     # ---------- 组件表、引入图与使用解析 ----------
@@ -258,6 +341,7 @@ class _Analyzer:
                 getattr(stmt, "filename", None) or path,
                 stmt.line,
                 stmt.col,
+                has_slot=getattr(stmt, "slot_count", 0) > 0,
             )
             if info.name in unit.local_defs:
                 _error(
@@ -373,17 +457,76 @@ class _Analyzer:
                         filename,
                     )
                 _error(f"未定义的组件：{node.name}", node, filename)
-            expected = len(info.params)
-            actual = len(node.args)
-            if expected != actual:
+            self._validate_component_use_args(node, info, filename)
+            if node.slot is not None and not info.has_slot:
                 _error(
-                    f"参数数量不符：组件 {node.name} 需要 {expected} 个参数，实际为 {actual} 个",
+                    f"组件 {node.name} 未声明 插槽()，不能传入插槽片段",
                     node,
                     filename,
                 )
             node.resolved = info
             if owner is not None:
                 self.edges[owner].append((info, node))
+
+    def _validate_component_use_args(self, node, info, filename):
+        params = info.params
+        named_args = node.named_args
+        if not named_args:
+            if len(node.args) != len(params):
+                _error(
+                    f"参数数量不符：组件 {node.name} 需要 {len(params)} 个参数，"
+                    f"实际为 {len(node.args)} 个",
+                    node,
+                    filename,
+                )
+            node.bound_names = list(params)
+            return
+        seen_named = set()
+        for named_arg in named_args:
+            if named_arg.name in seen_named:
+                _error(
+                    f"命名参数重复：{named_arg.name}（同一参数只能出现一次）",
+                    named_arg,
+                    filename,
+                )
+            seen_named.add(named_arg.name)
+        if len(node.args) > len(params):
+            actual = len(node.args) + len(named_args)
+            _error(
+                f"参数数量不符：组件 {node.name} 需要 {len(params)} 个参数，"
+                f"实际为 {actual} 个",
+                node,
+                filename,
+            )
+        assigned = set()
+        bound_names = []
+        for index in range(len(node.args)):
+            param_name = params[index]
+            assigned.add(param_name)
+            bound_names.append(param_name)
+        for named_arg in named_args:
+            if named_arg.name not in params:
+                _error(
+                    f"未知参数：组件 {node.name} 没有参数「{named_arg.name}」",
+                    named_arg,
+                    filename,
+                )
+            if named_arg.name in assigned:
+                _error(
+                    f"参数重复：组件 {node.name} 的参数「{named_arg.name}」只能出现一次",
+                    named_arg,
+                    filename,
+                )
+            assigned.add(named_arg.name)
+            bound_names.append(named_arg.name)
+        missing = [param for param in params if param not in assigned]
+        if missing:
+            _error(
+                f"缺少参数：组件 {node.name} 缺少参数「{'、'.join(missing)}」",
+                node,
+                filename,
+            )
+        node.bound_names = bound_names
 
     # ---------- 递归检测 ----------
 
@@ -419,7 +562,7 @@ class _Analyzer:
 
 def _has_component_nodes(program):
     for node in iter_nodes(program):
-        if isinstance(node, (ComponentDef, ComponentUse)):
+        if isinstance(node, (ComponentDef, ComponentUse, SlotCall)):
             return True
         if isinstance(node, VisualImport) and node.module.endswith(".组件"):
             return True
@@ -440,6 +583,12 @@ def reject_component_syntax(program, filename):
         if isinstance(node, ComponentUse):
             _error(
                 f"仅 .网页 与 .组件 支持组件使用：{node.name}",
+                node,
+                filename,
+            )
+        if isinstance(node, SlotCall):
+            _error(
+                "仅 .网页 与 .组件 支持插槽()：插槽() 只能出现在组件体内",
                 node,
                 filename,
             )

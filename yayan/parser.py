@@ -20,10 +20,12 @@ from .ast_nodes import (
     Logical,
     Member,
     Name,
+    NamedArg,
     Node,
     NoneLit,
     Program,
     Return,
+    SlotCall,
     StringLit,
     Unary,
     UnaryNot,
@@ -350,6 +352,57 @@ class Parser:
                 break
         return node
 
+    def parse_component_use(self):
+        t = self.advance()
+        name = self.expect_ident("组件名")
+        self.expect("LPAREN", "「(」")
+        args, named_args = self.parse_component_arg_list()
+        slot = None
+        if self.peek().kind == "LBRACE":
+            slot = self.parse_block()
+        return ComponentUse(
+            name, args, t.line, t.col, named_args=named_args, slot=slot
+        )
+
+    def parse_component_arg_list(self):
+        args = []
+        named_args = []
+        seen_named = set()
+        if self.peek().kind == "RPAREN":
+            self.advance()
+            return args, named_args
+        while True:
+            if self.peek().kind == "IDENT" and self.peek(1).kind == "EQUAL":
+                name_token = self.advance()
+                self.advance()
+                if name_token.value in seen_named:
+                    self.error(
+                        f"命名参数重复：{name_token.value}（同一参数只能出现一次）",
+                        name_token,
+                    )
+                seen_named.add(name_token.value)
+                expr = self.parse_expr()
+                named_args.append(
+                    NamedArg(
+                        name_token.value,
+                        expr,
+                        name_token.line,
+                        name_token.col,
+                    )
+                )
+            else:
+                if named_args:
+                    self.error("命名参数顺序错误：位置参数不能跟在命名参数之后")
+                args.append(self.parse_expr())
+            if self.peek().kind == "COMMA":
+                self.advance()
+                if self.peek().kind == "RPAREN":
+                    break
+                continue
+            break
+        self.expect("RPAREN", "「)」")
+        return args, named_args
+
     def parse_arg_list(self):
         args = []
         if self.peek().kind == "RPAREN":
@@ -391,11 +444,14 @@ class Parser:
                 and self.peek(1).kind == "IDENT"
                 and self.peek(2).kind == "LPAREN"
             ):
+                return self.parse_component_use()
+            if t.value == "插槽" and self.peek(1).kind == "LPAREN":
                 self.advance()
-                name = self.expect_ident("组件名")
-                self.expect("LPAREN", "「(」")
-                args = self.parse_arg_list()
-                return ComponentUse(name, args, t.line, t.col)
+                self.advance()
+                if self.peek().kind != "RPAREN":
+                    self.error("插槽() 不接受参数")
+                self.advance()
+                return SlotCall(t.line, t.col)
             self.advance()
             return Name(t.value, t.line, t.col)
         if kind == "LPAREN":

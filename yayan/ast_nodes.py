@@ -90,13 +90,31 @@ class ComponentDef(Node):
         self.body = body
 
 
-class ComponentUse(Node):
-    """v0.17 组件使用：`用 名称(表达式1, 表达式2)`。"""
+class NamedArg(Node):
+    """v0.18 组件命名实参：`参数名=表达式`。"""
 
-    def __init__(self, name, args, line, col):
+    def __init__(self, name, expr, line, col):
+        super().__init__(line, col)
+        self.name = name
+        self.expr = expr
+
+
+class SlotCall(Node):
+    """v0.18 默认插槽渲染位置：`插槽()`（仅组件体内）。"""
+
+    def __init__(self, line, col):
+        super().__init__(line, col)
+
+
+class ComponentUse(Node):
+    """v0.17/v0.18 组件使用：`用 名称(位置实参..., 命名实参...){ 插槽 }`。"""
+
+    def __init__(self, name, args, line, col, named_args=None, slot=None):
         super().__init__(line, col)
         self.name = name
         self.args = args
+        self.named_args = named_args if named_args is not None else []
+        self.slot = slot
         self.resolved = None
 
 

@@ -67,7 +67,13 @@ class Lexer:
         text = self.text
         n = self.n
         tokens = []
-        depth = 0
+        # 换行是否有效取决于最内层未闭合分隔符：`(`/`[` 内为续行，
+        # `{` 内（语句块/字典字面量/插槽片段）或顶层为有效换行。
+        delimiters = []
+
+        def newline_effective():
+            return not delimiters or delimiters[-1] == "{"
+
         while self.i < n:
             ch = text[self.i]
             if ch in (" ", "\t"):
@@ -76,7 +82,7 @@ class Lexer:
                 continue
             if ch == "\r":
                 if self.i + 1 < n and text[self.i + 1] == "\n":
-                    if depth == 0:
+                    if newline_effective():
                         tokens.append(Token("NEWLINE", "\n", self.line, self.col))
                     self.line += 1
                     self.col = 1
@@ -86,7 +92,7 @@ class Lexer:
                     self.col += 1
                 continue
             if ch == "\n":
-                if depth == 0:
+                if newline_effective():
                     tokens.append(Token("NEWLINE", "\n", self.line, self.col))
                 self.line += 1
                 self.col = 1
@@ -105,19 +111,28 @@ class Lexer:
                 continue
             if ch in ("(", ")"):
                 if ch == "(":
-                    depth += 1
-                else:
-                    depth -= 1
+                    delimiters.append("(")
+                elif delimiters and delimiters[-1] == "(":
+                    delimiters.pop()
                 tokens.append(Token("LPAREN" if ch == "(" else "RPAREN", ch, self.line, self.col))
                 self.i += 1
                 self.col += 1
                 continue
             if ch in ("[", "]"):
                 if ch == "[":
-                    depth += 1
-                else:
-                    depth -= 1
+                    delimiters.append("[")
+                elif delimiters and delimiters[-1] == "[":
+                    delimiters.pop()
                 tokens.append(Token("LBRACKET" if ch == "[" else "RBRACKET", ch, self.line, self.col))
+                self.i += 1
+                self.col += 1
+                continue
+            if ch in ("{", "}"):
+                if ch == "{":
+                    delimiters.append("{")
+                elif delimiters and delimiters[-1] == "{":
+                    delimiters.pop()
+                tokens.append(Token("LBRACE" if ch == "{" else "RBRACE", ch, self.line, self.col))
                 self.i += 1
                 self.col += 1
                 continue
@@ -150,8 +165,6 @@ class Lexer:
                 "%": "PERCENT",
                 "<": "LT",
                 ">": "GT",
-                "{": "LBRACE",
-                "}": "RBRACE",
                 ",": "COMMA",
                 ".": "DOT",
                 ":": "COLON",
@@ -163,6 +176,11 @@ class Lexer:
                 self.col += 1
                 continue
             if ch == "=":
+                if "(" in delimiters:
+                    tokens.append(Token("EQUAL", "=", self.line, self.col))
+                    self.i += 1
+                    self.col += 1
+                    continue
                 raise YayanLexError(
                     "单独使用 = 无效，请改用「设 … 为 …」",
                     self.line,
