@@ -19,7 +19,15 @@ class BuiltinFunction:
 
 
 def _fn_言(interp, args, node):
-    interp.write_line(" ".join(interp.display(a) for a in args))
+    from .scenario_builtins import ComponentParam, escape_text
+
+    parts = []
+    for a in args:
+        if isinstance(a, ComponentParam):
+            parts.append(escape_text(str(a)))
+        else:
+            parts.append(interp.display(a))
+    interp.write_line(" ".join(parts))
     return None
 
 

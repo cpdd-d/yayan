@@ -539,4 +539,4 @@ class NodeEsmExampleTests(YayanCliMixin, unittest.TestCase):
         self.assert_ok(res, EXAMPLE_OUTPUT)
 
     def test_package_exposes_v08_version(self):
-        self.assertEqual(yayan.__version__, "0.16.0")
+        self.assertEqual(yayan.__version__, "0.17.0")

@@ -73,11 +73,31 @@ class ImportStmt(Node):
 
 
 class VisualImport(Node):
-    """v0.9 `.视觉` 编译期引入：`引 "<路径>.视觉";`（不带别名）。"""
+    """v0.9 `.视觉` / v0.17 `.组件` 编译期引入：`引 "<路径>.视觉";` 或 `引 "<路径>.组件";`（不带别名）。"""
 
     def __init__(self, module, line, col):
         super().__init__(line, col)
         self.module = module
+
+
+class ComponentDef(Node):
+    """v0.17 组件定义：`组件 名称(参数1, 参数2) { ... }`。"""
+
+    def __init__(self, name, params, body, line, col):
+        super().__init__(line, col)
+        self.name = name
+        self.params = params
+        self.body = body
+
+
+class ComponentUse(Node):
+    """v0.17 组件使用：`用 名称(表达式1, 表达式2)`。"""
+
+    def __init__(self, name, args, line, col):
+        super().__init__(line, col)
+        self.name = name
+        self.args = args
+        self.resolved = None
 
 
 class ExprStmt(Node):

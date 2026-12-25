@@ -10,6 +10,10 @@ class HtmlFragment(str):
     """HTML 片段：字符串类值，内容是已渲染的 HTML（见 08 §2.6）。"""
 
 
+class ComponentParam(str):
+    """v0.17 组件参数字符串标记：普通字符串语义，插入 HTML 时按上下文转义。"""
+
+
 _TAG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*$")
 _ATTR_NAME_RE = re.compile(r"^[A-Za-z_:][A-Za-z0-9_.:-]*$")
 _CSS_PROP_FORBIDDEN = (":", ";", "{", "}", "\n", "\r")
@@ -22,15 +26,36 @@ _HTML_ESCAPES = {
     "'": "&#39;",
 }
 
+_TEXT_ESCAPES = {
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+}
+
 
 def escape_html(text):
     """单次扫描转义：& < > " '，其它字符原样保留。"""
     return "".join(_HTML_ESCAPES.get(ch, ch) for ch in text)
 
 
+def escape_text(text):
+    """v0.17 文本节点转义：仅 & < >，引号原样保留。"""
+    return "".join(_TEXT_ESCAPES.get(ch, ch) for ch in text)
+
+
+def render_text_value(interp, value):
+    """按文本节点渲染一个值（组件参数用三字符转义，片段原样，其它沿用 08 规则）。"""
+    if isinstance(value, HtmlFragment):
+        return str(value)
+    if isinstance(value, ComponentParam):
+        return escape_text(str(value))
+    return escape_html(interp.display(value))
+
+
 def _check_tag(interp, fn_name, tag, node):
-    if type(tag) is not str:
+    if not isinstance(tag, str):
         interp.runtime(f"类型不符：{fn_name} 的标签必须是字符串", node)
+    tag = str(tag)
     if _TAG_RE.match(tag) is None:
         interp.runtime(f"标签名无效：{tag}", node)
     return tag
@@ -44,8 +69,9 @@ def _check_attrs(interp, fn_name, attrs, node):
         if type(pair) is not list or len(pair) != 2:
             interp.runtime(f"属性列表无效：{fn_name} 的属性应为 [属性名, 值] 的列表", node)
         name = pair[0]
-        if type(name) is not str or _ATTR_NAME_RE.match(name) is None:
+        if not isinstance(name, str) or _ATTR_NAME_RE.match(str(name)) is None:
             interp.runtime(f"属性名无效：{interp.display(name)}", node)
+        name = str(name)
         value = pair[1]
         pairs.append((name, escape_html(interp.display(value))))
     return pairs
@@ -63,7 +89,9 @@ def _fn_标(interp, args, node):
         interp.runtime("参数数量不符：标 需要 2 或 3 个参数", node)
     tag = _check_tag(interp, "标", args[0], node)
     content = args[1]
-    if isinstance(content, HtmlFragment):
+    if isinstance(content, ComponentParam):
+        rendered = escape_text(str(content))
+    elif isinstance(content, HtmlFragment):
         rendered = str(content)
     else:
         rendered = escape_html(interp.display(content))
@@ -92,9 +120,17 @@ def _fn_成页(interp, args, node):
     if len(args) == 3:
         if not isinstance(args[2], str):
             interp.runtime("类型不符：成页的页头必须是字符串", node)
-        head = str(args[2])
-    title = escape_html(interp.display(args[0]))
+        if isinstance(args[2], ComponentParam):
+            head = escape_html(str(args[2]))
+        else:
+            head = str(args[2])
+    if isinstance(args[0], ComponentParam):
+        title = escape_text(str(args[0]))
+    else:
+        title = escape_html(interp.display(args[0]))
     content = args[1]
+    if isinstance(content, ComponentParam):
+        content = escape_text(str(content))
     head_line = f"{head}\n" if head else ""
     document = (
         "<!DOCTYPE html>\n"

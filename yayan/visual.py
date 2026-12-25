@@ -9,6 +9,11 @@ from .ast_nodes import (
     VisualImport,
     While,
 )
+from .components import (
+    prepare_component_program,
+    prepare_web_program,
+    reject_component_syntax,
+)
 from .data import prepare_data_program
 from .errors import YayanSyntaxError
 from .script import prepare_script_program
@@ -165,7 +170,12 @@ def prepare_visual_program(program, filename):
 
 
 def prepare_scenario_program(program, filename, scenario):
-    """场景级预处理：`.视觉` 展开编译期引入，其它场景拒绝无别名视觉引入。"""
+    """场景级预处理：`.视觉` 展开编译期引入，`.网页`/`.组件` 处理组件，其它场景拒绝无别名视觉引入。"""
+    if scenario == "网页":
+        return prepare_web_program(program, filename)
+    if scenario == "组件":
+        return prepare_component_program(program, filename)
+    reject_component_syntax(program, filename)
     if scenario == "视觉":
         return prepare_visual_program(program, filename)
     if scenario == "数据":

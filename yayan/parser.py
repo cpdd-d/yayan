@@ -5,6 +5,8 @@ from .ast_nodes import (
     BoolLit,
     Call,
     Compare,
+    ComponentDef,
+    ComponentUse,
     DictLit,
     ExprStmt,
     FloatLit,
@@ -130,9 +132,18 @@ class Parser:
             stmt = self.parse_return()
         elif kind == "引":
             stmt = self.parse_import()
+        elif (
+            kind == "IDENT"
+            and self.peek().value == "组件"
+            and self.peek(1).kind == "IDENT"
+            and self.peek(2).kind == "LPAREN"
+        ):
+            stmt = self.parse_component_def()
         else:
             stmt = self.parse_expr_stmt()
-        self._compound = kind in ("若", "当", "凡", "定")
+        self._compound = kind in ("若", "当", "凡", "定") or isinstance(
+            stmt, ComponentDef
+        )
         return stmt
 
     def finish_statement(self):
@@ -218,6 +229,27 @@ class Parser:
             return Return(None, t.line, t.col)
         expr = self.parse_expr()
         return Return(expr, t.line, t.col)
+
+    def parse_component_def(self):
+        t = self.advance()
+        name = self.expect_ident("组件名")
+        self.expect("LPAREN", "「(」")
+        params = []
+        if self.peek().kind == "IDENT":
+            params.append(self.advance().value)
+            while self.peek().kind == "COMMA":
+                self.advance()
+                if self.peek().kind != "IDENT":
+                    self.error("期望 参数名（组件形参列表不允许末尾逗号）")
+                params.append(self.advance().value)
+        self.expect("RPAREN", "「)」")
+        seen = set()
+        for p in params:
+            if p in seen:
+                self.error(f"组件参数名重复：{p}", t)
+            seen.add(p)
+        body = self.parse_block()
+        return ComponentDef(name, params, body, t.line, t.col)
 
     def parse_import(self):
         t = self.advance()
@@ -354,6 +386,16 @@ class Parser:
             self.advance()
             return NoneLit(t.line, t.col)
         if kind == "IDENT":
+            if (
+                t.value == "用"
+                and self.peek(1).kind == "IDENT"
+                and self.peek(2).kind == "LPAREN"
+            ):
+                self.advance()
+                name = self.expect_ident("组件名")
+                self.expect("LPAREN", "「(」")
+                args = self.parse_arg_list()
+                return ComponentUse(name, args, t.line, t.col)
             self.advance()
             return Name(t.value, t.line, t.col)
         if kind == "LPAREN":

@@ -18,8 +18,8 @@ CORE_EXAMPLES = sorted(
     if p.name != "类型与互操作.雅言"
 )
 
-DECL_HEADER = "// 本文件由雅言 v0.16.0 自动生成的类型声明。\n"
-JS_HEADER = "/* 本文件由雅言 v0.16.0 转译生成。 */\n"
+DECL_HEADER = "// 本文件由雅言 v0.17.0 自动生成的类型声明。\n"
+JS_HEADER = "/* 本文件由雅言 v0.17.0 转译生成。 */\n"
 
 
 class BuildCliTests(YayanCliMixin, unittest.TestCase):
@@ -63,8 +63,9 @@ class BuildCliTests(YayanCliMixin, unittest.TestCase):
         self.assertRegex(res.stderr, r":1:\d+:")
 
     def test_build_rejects_other_suffixes(self):
+        # v0.17 起 .网页 走 build HTML 产物路径（见 test_web_components_v017）；
+        # 其余非 .雅言 后缀仍保持原有拒绝文案。
         cases = [
-            ("页面.网页", ".网页"),
             ("样式.视觉", ".视觉"),
             ("普通.txt", ".txt"),
             ("无后缀", "无后缀"),
@@ -260,7 +261,7 @@ class TranspileApiTests(YayanCliMixin, unittest.TestCase):
     def test_package_exports(self):
         for name in ("transpile", "declarations", "YayanTranspileError"):
             self.assertTrue(hasattr(yayan, name), name)
-        self.assertEqual(yayan.__version__, "0.16.0")
+        self.assertEqual(yayan.__version__, "0.17.0")
 
 
 class JsRuntimeParityTests(YayanCliMixin, unittest.TestCase):

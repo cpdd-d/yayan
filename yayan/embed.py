@@ -23,6 +23,7 @@ _SUFFIXES = {
     ".视觉": "视觉",
     ".数据": "数据",
     ".脚本": "脚本",
+    ".组件": "组件",
 }
 
 
@@ -166,8 +167,10 @@ def load(path, *, stdout=None, stderr=None, permissions=None):
     if ext not in _SUFFIXES:
         shown = ext if ext else "无后缀"
         raise YayanSuffixError(
-            f"暂不支持的文件后缀：{shown}；{MAJOR_MINOR} 支持 .雅言、.网页、.视觉、.数据、.脚本"
+            f"暂不支持的文件后缀：{shown}；{MAJOR_MINOR} 支持 .雅言、.网页、.视觉、.数据、.脚本、.组件"
         )
+    if ext == ".组件":
+        raise YayanUsageError(f"组件文件不能直接加载：{raw_path}")
     try:
         with open(raw_path, "rb") as f:
             data = f.read()

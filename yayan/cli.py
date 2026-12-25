@@ -1,4 +1,5 @@
-"""命令行入口（雅言 v0.16）。"""
+"""命令行入口（雅言 v0.17）。"""
+import io
 import os
 import sys
 
@@ -21,12 +22,13 @@ from .visual import prepare_scenario_program
 USAGE = """用法: python -m yayan <命令> [参数]
 
 命令:
-  run <文件>            读取、解析并执行程序（支持 .雅言、.网页、.视觉、.数据、.脚本）
+  run <文件>            读取、解析并执行程序（支持 .雅言、.网页、.视觉、.数据、.脚本；.组件 不能直接运行）
   run <文件.脚本> [--allow-read[=<范围>]]... [--allow-write[=<范围>]]...
                     [--allow-exec=<程序>]... [--allow-env=<变量>]... [-- 参数...]
                        运行 .脚本（默认拒绝读写/执行/环境；可重复授权范围、程序与变量）
-  check <文件>          只做词法与语法检查，不执行（支持 .雅言、.网页、.视觉、.数据、.脚本）
+  check <文件>          只做词法与语法/场景检查，不执行（支持 .雅言、.网页、.视觉、.数据、.脚本、.组件）
   build <文件.雅言>     转译为核心 JavaScript（可选 --out <文件.js>、--dts）
+  build <文件.网页>     展开组件并输出最终 HTML（可选 --out <文件.html>）
   build-python <文件.雅言>
                        转译为 Python 3.10+ 脚本（可选 --out <文件.py>）
   version              打印版本
@@ -39,6 +41,7 @@ SUPPORTED_SUFFIXES = {
     ".视觉": "视觉",
     ".数据": "数据",
     ".脚本": "脚本",
+    ".组件": "组件",
 }
 
 
@@ -62,7 +65,7 @@ def _read_source(path):
 def _suffix_error(path):
     ext = os.path.splitext(path)[1]
     shown = ext if ext else "无后缀"
-    return f"错误[后缀] 暂不支持的文件后缀：{shown}；{MAJOR_MINOR} 支持 .雅言、.网页、.视觉、.数据、.脚本"
+    return f"错误[后缀] 暂不支持的文件后缀：{shown}；{MAJOR_MINOR} 支持 .雅言、.网页、.视觉、.数据、.脚本、.组件"
 
 
 def _cmd_build(args):
@@ -97,6 +100,9 @@ def _cmd_build(args):
         _stderr("错误[用法] 缺少文件参数：build")
         return 1
     if want_dts and out_path is None:
+        if os.path.splitext(path)[1] == ".网页":
+            _stderr("错误[用法] --dts 仅支持 .雅言 文件")
+            return 1
         _stderr("错误[用法] --dts 需要同时指定 --out")
         return 1
     text, err = _read_source(path)
@@ -104,6 +110,42 @@ def _cmd_build(args):
         _stderr(err)
         return 1
     ext = os.path.splitext(path)[1]
+    if ext == ".网页":
+        if want_dts:
+            _stderr("错误[用法] --dts 仅支持 .雅言 文件")
+            return 1
+        try:
+            tokens = Lexer(text, filename=path).tokenize()
+            program = Parser(tokens, filename=path).parse()
+            program = prepare_scenario_program(program, path, "网页")
+            buffer = io.StringIO()
+            interp = Interpreter(filename=path, scenario="网页")
+            interp.stdout = buffer
+            try:
+                interp.run(program)
+            finally:
+                interp.close()
+        except YayanError as exc:
+            _stderr(exc.format())
+            return 1
+        except RecursionError:
+            _stderr("错误[运行] 调用嵌套过深")
+            return 1
+        except Exception as exc:
+            _stderr(f"错误[运行] 内部错误：{type(exc).__name__}: {exc}")
+            return 1
+        html = buffer.getvalue()
+        if out_path is None:
+            sys.stdout.write(html)
+            return 0
+        try:
+            with open(out_path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(html)
+        except OSError:
+            _stderr(f"错误[用法] 无法写入文件：{out_path}")
+            return 1
+        print(f"已生成：{out_path}")
+        return 0
     if ext != ".雅言":
         shown = ext if ext else "无后缀"
         _stderr(f"错误[后缀] build 仅支持 .雅言 文件：{shown}")
@@ -428,6 +470,9 @@ def main(argv=None):
             _stderr(_suffix_error(path))
             return 1
         scenario = SUPPORTED_SUFFIXES[ext]
+        if cmd == "run" and scenario == "组件":
+            _stderr(f"错误[用法] 组件文件不能直接运行：{path}")
+            return 1
         try:
             tokens = Lexer(text, filename=path).tokenize()
             program = Parser(tokens, filename=path).parse()

@@ -10,6 +10,8 @@ from .ast_nodes import (
     BoolLit,
     Call,
     Compare,
+    ComponentDef,
+    ComponentUse,
     DictLit,
     ExprStmt,
     FloatLit,
@@ -43,7 +45,13 @@ from .jsbridge import (
 )
 from .lexer import Lexer
 from .parser import Parser
-from .scenario_builtins import HtmlFragment, escape_html, make_scenario_builtins
+from .scenario_builtins import (
+    ComponentParam,
+    HtmlFragment,
+    escape_html,
+    escape_text,
+    make_scenario_builtins,
+)
 from .script import default_script_context
 from .values import YayanDict
 from .visual import prepare_visual_program
@@ -137,6 +145,7 @@ class Interpreter:
             self.builtin_scope.values[name] = Cell(fn)
         self.global_scope = Scope(parent=self.builtin_scope)
         self.frames = []
+        self._component_depth = 0
         self._js_runtime = None
         self._program_uses_ts = False
 
@@ -321,7 +330,19 @@ class Interpreter:
 
     def execute(self, stmt, scope):
         if isinstance(stmt, ExprStmt):
-            self.eval(stmt.expr, scope)
+            value = self.eval(stmt.expr, scope)
+            if (
+                isinstance(stmt.expr, ComponentUse)
+                and self._component_depth == 0
+                and isinstance(value, str)
+                and value != ""
+            ):
+                if isinstance(value, ComponentParam):
+                    self.write_text(escape_text(str(value)))
+                else:
+                    self.write_text(str(value))
+        elif isinstance(stmt, ComponentDef):
+            self.runtime(f"内部错误：未展开的组件定义：{stmt.name}", stmt)
         elif isinstance(stmt, VarDecl):
             value = self.eval(stmt.value, scope)
             self.bind_value(scope, stmt.name, value, stmt.annotation, stmt)
@@ -581,6 +602,8 @@ class Interpreter:
             return self.eval_compare(node, scope)
         if isinstance(node, Call):
             return self.eval_call(node, scope)
+        if isinstance(node, ComponentUse):
+            return self.eval_component_use(node, scope)
         if isinstance(node, Index):
             return self.eval_index(node, scope)
         if isinstance(node, Member):
@@ -601,6 +624,10 @@ class Interpreter:
                         for p in (left, right)
                     ]
                     return HtmlFragment("".join(parts))
+                if isinstance(left, ComponentParam) or isinstance(
+                    right, ComponentParam
+                ):
+                    return ComponentParam(str(left) + str(right))
                 return left + right
             if type(left) is list and type(right) is list:
                 return left + right
@@ -729,6 +756,49 @@ class Interpreter:
                 self.runtime(f"外部调用失败：{exc}", node)
             return self.from_external(result)
         self.runtime(f"类型不符：{self.type_name(callee)} 不可调用", node)
+
+    def eval_component_use(self, node, scope):
+        info = node.resolved
+        if info is None:
+            self.runtime(f"内部错误：未解析的组件使用：{node.name}", node)
+        arg_values = []
+        for arg_node, param_name in zip(node.args, info.params):
+            value = self.eval(arg_node, scope)
+            if not isinstance(value, str):
+                self.runtime(
+                    f"类型不符：组件 {info.name} 的参数「{param_name}」必须是字符串，"
+                    f"实际为 {self.type_name(value)}",
+                    node,
+                )
+            arg_values.append(ComponentParam(str(value)))
+        comp_scope = Scope(parent=self.builtin_scope)
+        for param_name, value in zip(info.params, arg_values):
+            comp_scope.values[param_name] = Cell(value)
+        self.frames.append(info.name)
+        self._component_depth += 1
+        no_value = object()
+        last_value = no_value
+        try:
+            try:
+                for stmt in info.body.stmts:
+                    if isinstance(stmt, ExprStmt):
+                        last_value = self.eval(stmt.expr, comp_scope)
+                    else:
+                        self.execute(stmt, comp_scope)
+                        last_value = no_value
+            except ReturnSignal as sig:
+                return sig.value
+            except RecursionError:
+                filename = info.filename or self.filename
+                raise YayanRuntimeError(
+                    "调用嵌套过深", node.line, node.col, filename
+                )
+        finally:
+            self._component_depth -= 1
+            self.frames.pop()
+        if last_value is no_value:
+            return ""
+        return last_value
 
     def call_user(self, fn, args, node):
         scope = Scope(parent=fn.closure)
