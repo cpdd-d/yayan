@@ -807,7 +807,7 @@ class DataWriteTableTests(_DataMixin, unittest.TestCase):
                 self.run_data_error(
                     program(f'写表("{raw}", [["a"]])'),
                     "写表",
-                    f"写表失败：不支持的文件后缀：{shown}（仅支持 .csv 与 .tsv）：{raw}",
+                    f"写表失败：不支持的文件后缀：{shown}（仅支持 .csv、.tsv 与 .xlsx）：{raw}",
                     line=1,
                 )
 

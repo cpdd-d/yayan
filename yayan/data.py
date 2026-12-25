@@ -1,4 +1,4 @@
-"""v0.11–v0.12 `.数据` 场景：CSV/TSV、表模型、表文本、JSON 读写、写文件与场景校验（见 18、19、20）。"""
+"""v0.11–v0.16 `.数据` 场景：CSV/TSV/xlsx、表模型、表文本、JSON 读写、写文件与场景校验（见 18–20、25）。"""
 import json
 import math
 import os
@@ -16,6 +16,7 @@ from .ast_nodes import (
 )
 from .errors import YayanDataError
 from .values import YayanDict
+from . import xlsx
 
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
@@ -46,15 +47,19 @@ class _JsonContentError(Exception):
         self.message = message
 
 
-def data_error(kind, message, node=None, interp=None, filename=None):
-    line = getattr(node, "line", None) if node is not None else None
-    col = getattr(node, "col", None) if node is not None else None
+def data_error(kind, message, node=None, interp=None, filename=None, line=None, col=None):
+    node_line = getattr(node, "line", None) if node is not None else None
+    node_col = getattr(node, "col", None) if node is not None else None
     fname = getattr(node, "filename", None) if node is not None else None
     if not fname and interp is not None:
         fname = interp.filename
     if not fname:
         fname = filename
-    raise YayanDataError(kind, message, line, col, fname)
+    if line is not None:
+        node_line = line
+    if col is not None:
+        node_col = col
+    raise YayanDataError(kind, message, node_line, node_col, fname)
 
 
 def _parse_records(text, delimiter):
@@ -162,11 +167,13 @@ def _resolve_data_path(interp, raw, node, kind="读表"):
 def _read_table(interp, raw, node):
     target = _resolve_data_path(interp, raw, node)
     ext = os.path.splitext(raw)[1]
+    if ext.lower() == ".xlsx":
+        return _read_xlsx(interp, raw, target, node)
     if ext not in (".csv", ".tsv"):
         shown = ext if ext else "无后缀"
         data_error(
             "读表",
-            f"读表失败：不支持的文件后缀：{shown}（仅支持 .csv 与 .tsv）：{raw}",
+            f"读表失败：不支持的文件后缀：{shown}（仅支持 .csv、.tsv 与 .xlsx）：{raw}",
             node,
             interp,
         )
@@ -216,6 +223,37 @@ def _read_table(interp, raw, node):
             row = row + [""] * (width - len(row))
         table.append(list(row))
     return table
+
+
+def _read_xlsx(interp, raw, target, node):
+    try:
+        with open(target, "rb") as f:
+            data = f.read()
+    except FileNotFoundError:
+        data_error("读表", f"读表失败：找不到文件：{raw}", node, interp)
+    except OSError:
+        data_error("读表", f"读表失败：无法读取文件：{raw}", node, interp)
+    try:
+        return xlsx.read_xlsx(data)
+    except xlsx.XlsxError as exc:
+        message = f"读表失败：{exc.message}"
+        if exc.include_path:
+            message += f"：{raw}"
+        data_error(
+            "读表",
+            message,
+            node,
+            interp,
+            line=exc.row if exc.row is not None else 1,
+            col=exc.col if exc.col is not None else 1,
+        )
+
+
+def _lexical_data_path(interp, raw, node):
+    base = os.path.realpath(interp._source_dir(node))
+    parts = raw.replace("\\", "/").split("/")
+    clean = [part for part in parts if part not in ("", ".")]
+    return os.path.join(base, *clean) if clean else base
 
 
 def _validate_table(interp, fn_name, value, node):
@@ -690,11 +728,26 @@ def _fn_写表(interp, args, node):
     if raw.endswith(("/", "\\")):
         data_error("写表", f"写表失败：目标是目录：{raw}", node, interp)
     ext = os.path.splitext(raw)[1]
+    if ext.lower() == ".xlsx":
+        table = _validate_table(interp, "写表", args[1], node)
+        lexical = _lexical_data_path(interp, raw, node)
+        if os.path.islink(lexical):
+            data_error("写表", f"写表失败：目标是符号链接：{raw}", node, interp)
+        if os.path.isdir(target):
+            data_error("写表", f"写表失败：目标是目录：{raw}", node, interp)
+        try:
+            data = xlsx.write_xlsx(table)
+        except xlsx.XlsxError as exc:
+            data_error(
+                "写表", f"写表失败：{exc.message}：{raw}", node, interp
+            )
+        _atomic_write(interp, raw, target, data, "写表", node)
+        return None
     if ext not in (".csv", ".tsv"):
         shown = ext if ext else "无后缀"
         data_error(
             "写表",
-            f"写表失败：不支持的文件后缀：{shown}（仅支持 .csv 与 .tsv）：{raw}",
+            f"写表失败：不支持的文件后缀：{shown}（仅支持 .csv、.tsv 与 .xlsx）：{raw}",
             node,
             interp,
         )

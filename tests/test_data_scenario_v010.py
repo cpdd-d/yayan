@@ -146,7 +146,7 @@ class DataSuffixAndIsolationTests(_DataMixin, unittest.TestCase):
                     res,
                     "后缀",
                     "暂不支持的文件后缀",
-                    "v0.15 支持 .雅言、.网页、.视觉、.数据、.脚本",
+                    "v0.16 支持 .雅言、.网页、.视觉、.数据、.脚本",
                 )
 
     def test_other_scenarios_do_not_see_data_builtins(self):
@@ -334,7 +334,7 @@ class DataPathAndBuildTests(_DataMixin, unittest.TestCase):
                 self.run_data_error(
                     program(f'读表("{raw}")'),
                     "读表",
-                    f"读表失败：不支持的文件后缀：{shown}（仅支持 .csv 与 .tsv）",
+                    f"读表失败：不支持的文件后缀：{shown}（仅支持 .csv、.tsv 与 .xlsx）",
                     line=1,
                 )
 
