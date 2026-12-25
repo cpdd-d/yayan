@@ -1,4 +1,4 @@
-"""雅言（Yayan）v0.19 原型实现。"""
+"""雅言（Yayan）v0.20 原型实现。"""
 from .embed import YayanFunction, YayanModule, load
 from .errors import (
     YayanDataError,

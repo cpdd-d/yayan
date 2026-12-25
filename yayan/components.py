@@ -40,7 +40,7 @@ def iter_nodes(obj):
     if isinstance(obj, Node):
         yield obj
         for key, value in vars(obj).items():
-            if key == "resolved":
+            if key in ("resolved", "enclosing_component"):
                 continue
             if isinstance(value, Node):
                 yield from iter_nodes(value)
@@ -62,6 +62,7 @@ class ComponentInfo:
         has_slot=False,
         defaults=None,
         slot_names=None,
+        def_node=None,
     ):
         self.name = name
         self.params = params
@@ -70,6 +71,7 @@ class ComponentInfo:
         self.line = line
         self.col = col
         self.table = None
+        self.def_node = def_node
         self.defaults = dict(defaults) if defaults else {}
         if slot_names is not None:
             self.slot_names = list(slot_names)
@@ -157,7 +159,7 @@ class _Analyzer:
     @staticmethod
     def _child_nodes(node):
         for key, value in vars(node).items():
-            if key == "resolved":
+            if key in ("resolved", "enclosing_component"):
                 continue
             if isinstance(value, Node):
                 yield value
@@ -175,6 +177,7 @@ class _Analyzer:
         in_body=False,
         in_slot=False,
         slot_state=None,
+        enclosing_component=None,
     ):
         """检查嵌套组件/引入、插槽位置与插槽片段禁用项。"""
 
@@ -186,14 +189,15 @@ class _Analyzer:
             if isinstance(node, SlotCall):
                 name = getattr(node, "name", "默认")
                 label = _slot_label(name)
-                if in_slot:
-                    _error(
-                        f"插槽片段内不允许调用 {label}（不支持插槽转发）",
-                        node,
-                        filename,
-                    )
-                if not in_body:
+                if enclosing_component is None:
+                    if in_slot:
+                        _error(
+                            f"插槽片段内不允许调用 {label}（不支持插槽转发）",
+                            node,
+                            filename,
+                        )
                     _error(f"{label} 只能出现在组件体内", node, filename)
+                node.enclosing_component = enclosing_component
                 if slot_state is not None:
                     if name in slot_state["names"]:
                         if name == "默认":
@@ -244,7 +248,10 @@ class _Analyzer:
                         mode,
                         in_body=False,
                         in_slot=True,
-                        slot_state=None,
+                        slot_state=(
+                            slot_state if enclosing_component is not None else None
+                        ),
+                        enclosing_component=enclosing_component,
                     )
                 return
             for child in self._child_nodes(node):
@@ -283,6 +290,7 @@ class _Analyzer:
                     "component",
                     in_body=True,
                     slot_state=slot_state,
+                    enclosing_component=stmt,
                 )
                 stmt.slot_names = list(slot_state["names"])
                 stmt.slot_count = len(slot_state["names"])
@@ -348,6 +356,7 @@ class _Analyzer:
                     "web",
                     in_body=True,
                     slot_state=slot_state,
+                    enclosing_component=stmt,
                 )
                 stmt.slot_names = list(slot_state["names"])
                 stmt.slot_count = len(slot_state["names"])
@@ -377,6 +386,7 @@ class _Analyzer:
                 has_slot=getattr(stmt, "slot_count", 0) > 0,
                 defaults=getattr(stmt, "defaults", None),
                 slot_names=getattr(stmt, "slot_names", None),
+                def_node=stmt,
             )
             if info.name in unit.local_defs:
                 _error(

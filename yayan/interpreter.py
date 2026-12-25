@@ -816,7 +816,7 @@ class Interpreter:
         self._in_slot_code = False
         self.frames.append(info.name)
         self._component_depth += 1
-        self._slot_frames.append(slot_provider)
+        self._slot_frames.append((info, slot_provider))
         no_value = object()
         last_value = no_value
         try:
@@ -846,13 +846,20 @@ class Interpreter:
     def eval_slot_call(self, node, scope):
         name = getattr(node, "name", "默认")
         label = _slot_label(name)
-        if self._in_slot_code:
-            self.runtime(
-                f"插槽片段内不允许调用 {label}（不支持插槽转发）", node
-            )
-        if not self._slot_frames:
+        owner = getattr(node, "enclosing_component", None)
+        if owner is None:
+            if self._in_slot_code:
+                self.runtime(
+                    f"插槽片段内不允许调用 {label}（不支持插槽转发）", node
+                )
             self.runtime(f"{label} 只能出现在组件体内", node)
-        provider = self._slot_frames[-1]
+        provider = None
+        for frame_info, frame_provider in reversed(self._slot_frames):
+            if getattr(frame_info, "def_node", None) is owner:
+                provider = frame_provider
+                break
+        if provider is None:
+            self.runtime(f"{label} 只能出现在组件体内", node)
         if not provider or name not in provider:
             return HtmlFragment("")
         slot_node, caller_scope = provider[name]
