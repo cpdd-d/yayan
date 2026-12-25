@@ -18,6 +18,12 @@ from .parser import Parser
 _ERROR_PREFIX = "组件引入失败："
 
 
+def _slot_label(name):
+    if not name or name == "默认":
+        return "插槽()"
+    return f'插槽("{name}")'
+
+
 def _error(message, node, fallback_filename=None):
     filename = getattr(node, "filename", None) or fallback_filename
     if node is not None:
@@ -45,7 +51,18 @@ def iter_nodes(obj):
 
 
 class ComponentInfo:
-    def __init__(self, name, params, body, filename, line, col, has_slot=False):
+    def __init__(
+        self,
+        name,
+        params,
+        body,
+        filename,
+        line,
+        col,
+        has_slot=False,
+        defaults=None,
+        slot_names=None,
+    ):
         self.name = name
         self.params = params
         self.body = body
@@ -53,7 +70,12 @@ class ComponentInfo:
         self.line = line
         self.col = col
         self.table = None
-        self.has_slot = has_slot
+        self.defaults = dict(defaults) if defaults else {}
+        if slot_names is not None:
+            self.slot_names = list(slot_names)
+        else:
+            self.slot_names = ["默认"] if has_slot else []
+        self.has_slot = bool(self.slot_names)
 
 
 class _Unit:
@@ -162,22 +184,30 @@ class _Analyzer:
                     _error("插槽片段内不允许定义组件", node, filename)
                 _error("组件定义只能位于文件顶层", node, filename)
             if isinstance(node, SlotCall):
+                name = getattr(node, "name", "默认")
+                label = _slot_label(name)
                 if in_slot:
                     _error(
-                        "插槽片段内不允许调用 插槽()（不支持插槽转发）",
+                        f"插槽片段内不允许调用 {label}（不支持插槽转发）",
                         node,
                         filename,
                     )
                 if not in_body:
-                    _error("插槽() 只能出现在组件体内", node, filename)
+                    _error(f"{label} 只能出现在组件体内", node, filename)
                 if slot_state is not None:
-                    slot_state["count"] += 1
-                    if slot_state["count"] > 1:
+                    if name in slot_state["names"]:
+                        if name == "默认":
+                            _error(
+                                "插槽() 在组件体内最多只能出现一次",
+                                node,
+                                filename,
+                            )
                         _error(
-                            "插槽() 在组件体内最多只能出现一次",
+                            f'插槽("{name}") 在组件体内最多只能渲染一次',
                             node,
                             filename,
                         )
+                    slot_state["names"].append(name)
                 return
             if isinstance(node, VisualImport):
                 spec = node.module
@@ -207,9 +237,9 @@ class _Analyzer:
                     visit(arg)
                 for named_arg in node.named_args:
                     visit(named_arg.expr)
-                if node.slot is not None:
+                for entry in node.slots:
                     self._walk_structure(
-                        node.slot,
+                        entry.block,
                         filename,
                         mode,
                         in_body=False,
@@ -246,7 +276,7 @@ class _Analyzer:
             elif isinstance(stmt, ComponentDef):
                 seen_def = True
                 local_defs.append(stmt)
-                slot_state = {"count": 0}
+                slot_state = {"names": []}
                 self._walk_structure(
                     stmt.body,
                     path,
@@ -254,11 +284,13 @@ class _Analyzer:
                     in_body=True,
                     slot_state=slot_state,
                 )
-                stmt.slot_count = slot_state["count"]
+                stmt.slot_names = list(slot_state["names"])
+                stmt.slot_count = len(slot_state["names"])
             else:
                 for node in iter_nodes(stmt):
                     if isinstance(node, SlotCall):
-                        _error("插槽() 只能出现在组件体内", node, path)
+                        label = _slot_label(getattr(node, "name", "默认"))
+                        _error(f"{label} 只能出现在组件体内", node, path)
                 _error(
                     '组件文件不允许页面内容或普通语句（仅允许 引 "<路径>.组件"; 与 组件 定义）',
                     stmt,
@@ -309,7 +341,7 @@ class _Analyzer:
                     )
                 seen_names.add(stmt.name)
                 local_defs.append(stmt)
-                slot_state = {"count": 0}
+                slot_state = {"names": []}
                 self._walk_structure(
                     stmt.body,
                     path,
@@ -317,7 +349,8 @@ class _Analyzer:
                     in_body=True,
                     slot_state=slot_state,
                 )
-                stmt.slot_count = slot_state["count"]
+                stmt.slot_names = list(slot_state["names"])
+                stmt.slot_count = len(slot_state["names"])
             else:
                 seen_content = True
                 self._walk_structure(stmt, path, "web", in_body=False)
@@ -342,6 +375,8 @@ class _Analyzer:
                 stmt.line,
                 stmt.col,
                 has_slot=getattr(stmt, "slot_count", 0) > 0,
+                defaults=getattr(stmt, "defaults", None),
+                slot_names=getattr(stmt, "slot_names", None),
             )
             if info.name in unit.local_defs:
                 _error(
@@ -458,28 +493,52 @@ class _Analyzer:
                     )
                 _error(f"未定义的组件：{node.name}", node, filename)
             self._validate_component_use_args(node, info, filename)
-            if node.slot is not None and not info.has_slot:
-                _error(
-                    f"组件 {node.name} 未声明 插槽()，不能传入插槽片段",
-                    node,
-                    filename,
-                )
+            for entry in node.slots:
+                if entry.name not in info.slot_names:
+                    if entry.name == "默认":
+                        _error(
+                            f"组件 {node.name} 未声明 插槽()，不能传入插槽片段",
+                            node,
+                            filename,
+                        )
+                    _error(
+                        f"组件 {node.name} 未声明插槽「{entry.name}」，不能传入插槽片段",
+                        entry,
+                        filename,
+                    )
             node.resolved = info
             if owner is not None:
                 self.edges[owner].append((info, node))
 
     def _validate_component_use_args(self, node, info, filename):
         params = info.params
+        defaults = info.defaults
+        required_count = len(params) - len(defaults)
         named_args = node.named_args
         if not named_args:
-            if len(node.args) != len(params):
+            if len(node.args) > len(params):
                 _error(
                     f"参数数量不符：组件 {node.name} 需要 {len(params)} 个参数，"
                     f"实际为 {len(node.args)} 个",
                     node,
                     filename,
                 )
-            node.bound_names = list(params)
+            if not defaults:
+                if len(node.args) != len(params):
+                    _error(
+                        f"参数数量不符：组件 {node.name} 需要 {len(params)} 个参数，"
+                        f"实际为 {len(node.args)} 个",
+                        node,
+                        filename,
+                    )
+            elif len(node.args) < required_count:
+                missing = params[len(node.args):required_count]
+                _error(
+                    f"缺少参数：组件 {node.name} 缺少参数「{'、'.join(missing)}」",
+                    node,
+                    filename,
+                )
+            node.bound_names = list(params[: len(node.args)])
             return
         seen_named = set()
         for named_arg in named_args:
@@ -519,7 +578,11 @@ class _Analyzer:
                 )
             assigned.add(named_arg.name)
             bound_names.append(named_arg.name)
-        missing = [param for param in params if param not in assigned]
+        missing = [
+            param
+            for param in params
+            if param not in assigned and param not in defaults
+        ]
         if missing:
             _error(
                 f"缺少参数：组件 {node.name} 缺少参数「{'、'.join(missing)}」",
@@ -587,8 +650,9 @@ def reject_component_syntax(program, filename):
                 filename,
             )
         if isinstance(node, SlotCall):
+            label = _slot_label(getattr(node, "name", "默认"))
             _error(
-                "仅 .网页 与 .组件 支持插槽()：插槽() 只能出现在组件体内",
+                f"仅 .网页 与 .组件 支持插槽()：{label} 只能出现在组件体内",
                 node,
                 filename,
             )

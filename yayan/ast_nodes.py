@@ -81,13 +81,14 @@ class VisualImport(Node):
 
 
 class ComponentDef(Node):
-    """v0.17 组件定义：`组件 名称(参数1, 参数2) { ... }`。"""
+    """v0.17/v0.19 组件定义：`组件 名称(参数1, 参数2="默认") { ... }`。"""
 
-    def __init__(self, name, params, body, line, col):
+    def __init__(self, name, params, body, line, col, defaults=None):
         super().__init__(line, col)
         self.name = name
         self.params = params
         self.body = body
+        self.defaults = dict(defaults) if defaults else {}
 
 
 class NamedArg(Node):
@@ -100,22 +101,44 @@ class NamedArg(Node):
 
 
 class SlotCall(Node):
-    """v0.18 默认插槽渲染位置：`插槽()`（仅组件体内）。"""
+    """v0.18/v0.19 插槽渲染位置：`插槽()` / `插槽("名称")`（仅组件体内）。"""
 
-    def __init__(self, line, col):
+    def __init__(self, line, col, name="默认"):
         super().__init__(line, col)
+        self.name = name
+
+
+class SlotEntry(Node):
+    """v0.19 使用块中的插槽片段：裸块记作 `默认`，命名块记作 `名称: { ... }`。"""
+
+    def __init__(self, name, block, line, col):
+        super().__init__(line, col)
+        self.name = name
+        self.block = block
 
 
 class ComponentUse(Node):
-    """v0.17/v0.18 组件使用：`用 名称(位置实参..., 命名实参...){ 插槽 }`。"""
+    """v0.17–v0.19 组件使用：`用 名称(实参...){ 插槽 }`。"""
 
-    def __init__(self, name, args, line, col, named_args=None, slot=None):
+    def __init__(self, name, args, line, col, named_args=None, slot=None, slots=None):
         super().__init__(line, col)
         self.name = name
         self.args = args
         self.named_args = named_args if named_args is not None else []
-        self.slot = slot
+        if slots is not None:
+            self.slots = list(slots)
+        elif slot is not None:
+            self.slots = [SlotEntry("默认", slot, line, col)]
+        else:
+            self.slots = []
         self.resolved = None
+
+    @property
+    def slot(self):
+        for entry in self.slots:
+            if entry.name == "默认":
+                return entry.block
+        return None
 
 
 class ExprStmt(Node):

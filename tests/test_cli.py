@@ -10,7 +10,7 @@ class VersionHelpTests(YayanCliMixin, unittest.TestCase):
         self.require_impl()
         res = self.run_cli("version")
         self.assert_ok(res)
-        self.assertEqual(res.stdout.strip(), "雅言 v0.18.0")
+        self.assertEqual(res.stdout.strip(), "雅言 v0.19.0")
 
     def test_help_long_lists_all_commands(self):
         self.require_impl()

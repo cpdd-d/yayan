@@ -103,6 +103,12 @@ class ReturnSignal(Exception):
         self.value = value
 
 
+def _slot_label(name):
+    if not name or name == "默认":
+        return "插槽()"
+    return f'插槽("{name}")'
+
+
 def _program_uses_typescript(program):
     """静态检查程序中是否存在 .ts/.mts/.cts 引入，用于预选支持 TS 的 worker。"""
 
@@ -767,22 +773,20 @@ class Interpreter:
         if info is None:
             self.runtime(f"内部错误：未解析的组件使用：{node.name}", node)
         bound_names = getattr(node, "bound_names", None)
-        if bound_names is None or len(bound_names) != (
-            len(node.args) + len(node.named_args)
-        ):
-            ordered = [(arg, name) for arg, name in zip(node.args, info.params)]
-            for named_arg in node.named_args:
-                if named_arg.name in info.params:
-                    ordered.append((named_arg.expr, named_arg.name))
-        else:
-            ordered = [
-                (arg, name)
-                for arg, name in zip(node.args, bound_names[: len(node.args)])
+        if bound_names is None:
+            names = list(info.params[: len(node.args)]) + [
+                named_arg.name for named_arg in node.named_args
             ]
-            for named_arg, name in zip(
-                node.named_args, bound_names[len(node.args) :]
-            ):
-                ordered.append((named_arg.expr, name))
+        else:
+            names = list(bound_names)
+        ordered = [
+            (arg, name)
+            for arg, name in zip(node.args, names[: len(node.args)])
+        ]
+        for named_arg, name in zip(
+            node.named_args, names[len(node.args) :]
+        ):
+            ordered.append((named_arg.expr, name))
         arg_values = {}
         for arg_node, param_name in ordered:
             value = self.eval(arg_node, scope)
@@ -793,12 +797,21 @@ class Interpreter:
                     node,
                 )
             arg_values[param_name] = ComponentParam(str(value))
+        for param_name in info.params:
+            if param_name not in arg_values:
+                default = info.defaults.get(param_name)
+                if default is None:
+                    self.runtime(
+                        f"内部错误：组件 {info.name} 缺少参数「{param_name}」",
+                        node,
+                    )
+                arg_values[param_name] = ComponentParam(str(default))
         comp_scope = Scope(parent=self.builtin_scope)
         for param_name in info.params:
             comp_scope.values[param_name] = Cell(arg_values[param_name])
-        slot_provider = (
-            (node.slot, scope) if node.slot is not None else None
-        )
+        slot_provider = {
+            entry.name: (entry.block, scope) for entry in node.slots
+        }
         previous_in_slot = self._in_slot_code
         self._in_slot_code = False
         self.frames.append(info.name)
@@ -831,18 +844,18 @@ class Interpreter:
         return last_value
 
     def eval_slot_call(self, node, scope):
+        name = getattr(node, "name", "默认")
+        label = _slot_label(name)
         if self._in_slot_code:
             self.runtime(
-                "插槽片段内不允许调用 插槽()（不支持插槽转发）", node
+                f"插槽片段内不允许调用 {label}（不支持插槽转发）", node
             )
         if not self._slot_frames:
-            self.runtime("插槽() 只能出现在组件体内", node)
+            self.runtime(f"{label} 只能出现在组件体内", node)
         provider = self._slot_frames[-1]
-        if provider is None:
+        if not provider or name not in provider:
             return HtmlFragment("")
-        slot_node, caller_scope = provider
-        if slot_node is None:
-            return HtmlFragment("")
+        slot_node, caller_scope = provider[name]
         return self.render_slot(slot_node, caller_scope)
 
     def render_slot(self, slot_node, caller_scope):

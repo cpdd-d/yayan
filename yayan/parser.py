@@ -26,6 +26,7 @@ from .ast_nodes import (
     Program,
     Return,
     SlotCall,
+    SlotEntry,
     StringLit,
     Unary,
     UnaryNot,
@@ -34,6 +35,7 @@ from .ast_nodes import (
     While,
 )
 from .errors import YayanSyntaxError
+from .lexer import KEYWORDS
 
 
 TYPE_NAMES = {"int", "float", "str", "bool", "list", "func", "any", "字典"}
@@ -105,6 +107,9 @@ class Parser:
 
     def parse_block(self):
         t = self.expect("LBRACE", "「{」")
+        return self._parse_block_body(t)
+
+    def _parse_block_body(self, t, *, mixing_guard=False):
         self.skip_seps()
         stmts = []
         while True:
@@ -113,7 +118,11 @@ class Parser:
                 break
             if self.at_end():
                 self.error("期望「}」")
+            if mixing_guard and self.peek(1).kind == "COLON":
+                self.error("使用块不能混写裸块语句与命名插槽条目")
             stmts.append(self.parse_statement())
+            if mixing_guard and self.peek(1).kind == "COLON":
+                self.error("使用块不能混写裸块语句与命名插槽条目")
             self.finish_statement()
             self.skip_seps()
         return Block(stmts, t.line, t.col)
@@ -237,21 +246,52 @@ class Parser:
         name = self.expect_ident("组件名")
         self.expect("LPAREN", "「(」")
         params = []
-        if self.peek().kind == "IDENT":
-            params.append(self.advance().value)
-            while self.peek().kind == "COMMA":
-                self.advance()
-                if self.peek().kind != "IDENT":
-                    self.error("期望 参数名（组件形参列表不允许末尾逗号）")
-                params.append(self.advance().value)
-        self.expect("RPAREN", "「)」")
+        defaults = {}
         seen = set()
-        for p in params:
-            if p in seen:
-                self.error(f"组件参数名重复：{p}", t)
-            seen.add(p)
+        seen_default = False
+        if self.peek().kind == "IDENT":
+            while True:
+                p_tok = self.peek()
+                if p_tok.kind != "IDENT":
+                    self.error("期望 参数名（组件形参列表不允许末尾逗号）")
+                p_tok = self.advance()
+                p = p_tok.value
+                if p in seen:
+                    self.error(f"组件参数名重复：{p}", t)
+                seen.add(p)
+                if self.peek().kind == "EQUAL":
+                    self.advance()
+                    vt = self.peek()
+                    if vt.kind != "STRING":
+                        self.error(
+                            f"组件参数默认值必须是字符串字面量：{p}", vt
+                        )
+                    self.advance()
+                    if self.peek().kind not in ("COMMA", "RPAREN"):
+                        self.error(
+                            f"组件参数默认值必须是字符串字面量：{p}",
+                            self.peek(),
+                        )
+                    seen_default = True
+                    defaults[p] = vt.value
+                else:
+                    if seen_default:
+                        self.error(
+                            f"默认参数顺序错误：默认参数「{p}」必须排在非默认参数之后",
+                            p_tok,
+                        )
+                params.append(p)
+                if self.peek().kind == "COMMA":
+                    self.advance()
+                    if self.peek().kind != "IDENT":
+                        self.error("期望 参数名（组件形参列表不允许末尾逗号）")
+                    continue
+                break
+        self.expect("RPAREN", "「)」")
         body = self.parse_block()
-        return ComponentDef(name, params, body, t.line, t.col)
+        return ComponentDef(
+            name, params, body, t.line, t.col, defaults=defaults
+        )
 
     def parse_import(self):
         t = self.advance()
@@ -357,12 +397,72 @@ class Parser:
         name = self.expect_ident("组件名")
         self.expect("LPAREN", "「(」")
         args, named_args = self.parse_component_arg_list()
-        slot = None
+        slots = []
         if self.peek().kind == "LBRACE":
-            slot = self.parse_block()
+            slots = self.parse_component_slot_block()
         return ComponentUse(
-            name, args, t.line, t.col, named_args=named_args, slot=slot
+            name, args, t.line, t.col, named_args=named_args, slots=slots
         )
+
+    def parse_component_slot_block(self):
+        t = self.expect("LBRACE", "「{」")
+        self.skip_seps()
+        if self.peek().kind == "RBRACE":
+            self.advance()
+            return [
+                SlotEntry(
+                    "默认", Block([], t.line, t.col), t.line, t.col
+                )
+            ]
+        if self.peek(1).kind == "COLON":
+            return self._parse_named_slot_entries()
+        block = self._parse_block_body(t, mixing_guard=True)
+        return [SlotEntry("默认", block, t.line, t.col)]
+
+    def _parse_named_slot_entries(self):
+        entries = []
+        seen = set()
+        while True:
+            self.skip_seps()
+            tok = self.peek()
+            if tok.kind == "RBRACE":
+                self.advance()
+                break
+            if self.at_end():
+                self.error("期望「}」")
+            if tok.kind == "COMMA":
+                self.error(
+                    "命名插槽条目之间不写逗号，请使用空白分隔", tok
+                )
+            if tok.kind != "IDENT":
+                if self.peek(1).kind == "COLON":
+                    self.error(
+                        f"插槽名必须是标识符：「{tok.value}」", tok
+                    )
+                self.error("使用块不能混写裸块语句与命名插槽条目", tok)
+            if self.peek(1).kind != "COLON":
+                self.error("使用块不能混写裸块语句与命名插槽条目", tok)
+            name_tok = self.advance()
+            self.advance()
+            self._skip_newlines()
+            if self.peek().kind != "LBRACE":
+                self.error(
+                    "期望「{」（命名插槽条目格式为 名称: { ... }）",
+                    self.peek(),
+                )
+            if name_tok.value in seen:
+                self.error(
+                    f"插槽名重复：{name_tok.value}（同一使用块内插槽名必须唯一）",
+                    name_tok,
+                )
+            seen.add(name_tok.value)
+            block = self.parse_block()
+            entries.append(
+                SlotEntry(
+                    name_tok.value, block, name_tok.line, name_tok.col
+                )
+            )
+        return entries
 
     def parse_component_arg_list(self):
         args = []
@@ -448,10 +548,25 @@ class Parser:
             if t.value == "插槽" and self.peek(1).kind == "LPAREN":
                 self.advance()
                 self.advance()
-                if self.peek().kind != "RPAREN":
-                    self.error("插槽() 不接受参数")
+                if self.peek().kind == "RPAREN":
+                    self.advance()
+                    return SlotCall(t.line, t.col)
+                arg = self.peek()
+                if arg.kind != "STRING":
+                    self.error(
+                        "插槽() 不接受参数：插槽名必须是字符串字面量", arg
+                    )
                 self.advance()
-                return SlotCall(t.line, t.col)
+                if self.peek().kind != "RPAREN":
+                    self.error(
+                        "插槽() 不接受参数：插槽名必须是字符串字面量",
+                        self.peek(),
+                    )
+                self.advance()
+                value = arg.value
+                if not value.isidentifier() or value in KEYWORDS:
+                    self.error(f"插槽名必须是标识符：「{value}」", arg)
+                return SlotCall(t.line, t.col, value)
             self.advance()
             return Name(t.value, t.line, t.col)
         if kind == "LPAREN":

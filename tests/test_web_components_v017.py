@@ -121,12 +121,12 @@ class SuffixAndCliBoundaryTests(YayanCliMixin, unittest.TestCase):
         path = self.write_source("x.html", program('言(1)'))
         self.require_impl()
         res = run_yayan("check", str(path))
-        self.assert_error(res, "后缀", "v0.18 支持 .雅言、.网页、.视觉、.数据、.脚本、.组件")
+        self.assert_error(res, "后缀", "v0.19 支持 .雅言、.网页、.视觉、.数据、.脚本、.组件")
 
     def test_version_and_help_mention_component(self):
         self.require_impl()
         ver = self.run_cli("version")
-        self.assert_ok(ver, "雅言 v0.18.0\n")
+        self.assert_ok(ver, "雅言 v0.19.0\n")
         help_res = self.run_cli("--help")
         self.assert_ok(help_res)
         self.assertIn("组件", help_res.stdout)
