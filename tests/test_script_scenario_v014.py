@@ -135,7 +135,7 @@ class VersionHelpAndSuffixTests(WriteCliMixin, unittest.TestCase):
     def test_version_is_0_14_0(self):
         self.require_impl()
         res = self.run_cli("version")
-        self.assert_ok(res, "雅言 v0.14.0\n")
+        self.assert_ok(res, "雅言 v0.15.0\n")
 
     def test_help_lists_allow_write_and_script_usage(self):
         self.require_impl()
@@ -152,7 +152,7 @@ class VersionHelpAndSuffixTests(WriteCliMixin, unittest.TestCase):
             res,
             "后缀",
             "暂不支持的文件后缀",
-            "v0.14 支持 .雅言、.网页、.视觉、.数据、.脚本",
+            "v0.15 支持 .雅言、.网页、.视觉、.数据、.脚本",
         )
 
     def test_build_and_build_python_still_reject_script(self):
@@ -868,7 +868,7 @@ class EmbedWriteTests(WriteCliMixin, unittest.TestCase):
             "    ({'write': 1}, '权限 write 必须是字符串列表'),",
             "    ({'write': [1]}, '权限 write 必须是字符串列表'),",
             "    ({'write': None}, '权限 write 必须是字符串列表'),",
-            "    ({'exec': ['.']}, '暂不支持的权限：exec'),",
+            "    ({'network': ['.']}, '暂不支持的权限：network'),",
             "    ({'write': ['不存在']}, '范围不存在：不存在'),",
             "    ({'write': ['文件.txt']}, '范围不是目录：文件.txt'),",
             "    ({'write': ['/tmp']}, '范围无效：/tmp'),",
@@ -920,8 +920,6 @@ class ScriptWriteBoundaryTests(WriteCliMixin, unittest.TestCase):
             "重命名",
             "路径",
             "存在",
-            "执行",
-            "环境",
         ]
         for name in names:
             with self.subTest(name=name):
@@ -1040,6 +1038,8 @@ class OfficialWriteExampleTests(WriteCliMixin, unittest.TestCase):
             "问候.脚本",
             "日志统计.脚本",
             "生成清单.脚本",
+            "执行环境.脚本",
+            "助手.py",
             "样例/日志.txt",
             "样例/说明.txt",
             "输出/说明.txt",

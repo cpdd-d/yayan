@@ -1,4 +1,4 @@
-"""命令行入口（雅言 v0.14）。"""
+"""命令行入口（雅言 v0.15）。"""
 import os
 import sys
 
@@ -6,7 +6,13 @@ from .errors import YayanError, YayanExit
 from .lexer import Lexer
 from .parser import Parser
 from .interpreter import Interpreter
-from .script import ScriptContext, build_read_scopes, build_write_scopes
+from .script import (
+    ScriptContext,
+    build_env_allowlist,
+    build_exec_allowlist,
+    build_read_scopes,
+    build_write_scopes,
+)
 from .transpiler import declarations, transpile
 from .transpiler_py import transpile_python
 from .version import MAJOR_MINOR, VERSION
@@ -16,8 +22,9 @@ USAGE = """用法: python -m yayan <命令> [参数]
 
 命令:
   run <文件>            读取、解析并执行程序（支持 .雅言、.网页、.视觉、.数据、.脚本）
-  run <文件.脚本> [--allow-read[=<范围>]]... [--allow-write[=<范围>]]... [-- 参数...]
-                       运行 .脚本（默认拒绝读写；可重复 --allow-read / --allow-write 授权范围）
+  run <文件.脚本> [--allow-read[=<范围>]]... [--allow-write[=<范围>]]...
+                    [--allow-exec=<程序>]... [--allow-env=<变量>]... [-- 参数...]
+                       运行 .脚本（默认拒绝读写/执行/环境；可重复授权范围、程序与变量）
   check <文件>          只做词法与语法检查，不执行（支持 .雅言、.网页、.视觉、.数据、.脚本）
   build <文件.雅言>     转译为核心 JavaScript（可选 --out <文件.js>、--dts）
   build-python <文件.雅言>
@@ -186,18 +193,27 @@ def _cmd_build_python(args):
     return 0
 
 
+_SCRIPT_OPTION_PREFIXES = (
+    "--allow-read",
+    "--allow-write",
+    "--allow-exec",
+    "--allow-env",
+)
+
+
+def _is_script_option(arg):
+    for prefix in _SCRIPT_OPTION_PREFIXES:
+        if arg == prefix or arg.startswith(prefix + "="):
+            return True
+    return False
+
+
 def _looks_like_script_run(args):
     before = args[: args.index("--")] if "--" in args else list(args)
     for arg in before:
         if not (arg.startswith("-") and arg != "-") and arg.endswith(".脚本"):
             return True
-    if before and all(
-        arg == "--allow-read"
-        or arg.startswith("--allow-read=")
-        or arg == "--allow-write"
-        or arg.startswith("--allow-write=")
-        for arg in before
-    ):
+    if before and all(_is_script_option(arg) for arg in before):
         return True
     return False
 
@@ -207,6 +223,8 @@ def _looks_like_script_check(args):
     for arg in before:
         if not (arg.startswith("-") and arg != "-") and arg.endswith(".脚本"):
             return True
+        if arg.startswith("--allow-"):
+            return True
     return False
 
 
@@ -214,6 +232,8 @@ def _cmd_script_run(args):
     path = None
     raw_scopes = []
     raw_write_scopes = []
+    raw_exec_programs = []
+    raw_env_names = []
     script_args = []
     i = 0
     while i < len(args):
@@ -237,6 +257,24 @@ def _cmd_script_run(args):
                 _stderr("错误[用法] --allow-write 需要值")
                 return 1
             raw_write_scopes.append(value)
+        elif arg == "--allow-exec":
+            _stderr("错误[用法] --allow-exec 需要值")
+            return 1
+        elif arg.startswith("--allow-exec="):
+            value = arg[len("--allow-exec=") :]
+            if value == "":
+                _stderr("错误[用法] --allow-exec 需要值")
+                return 1
+            raw_exec_programs.append(value)
+        elif arg == "--allow-env":
+            _stderr("错误[用法] --allow-env 需要值")
+            return 1
+        elif arg.startswith("--allow-env="):
+            value = arg[len("--allow-env=") :]
+            if value == "":
+                _stderr("错误[用法] --allow-env 需要值")
+                return 1
+            raw_env_names.append(value)
         elif arg.startswith("-") and arg != "-":
             _stderr(f"错误[用法] 未知选项：{arg}")
             return 1
@@ -261,6 +299,8 @@ def _cmd_script_run(args):
     try:
         scopes = build_read_scopes(base_dir, raw_scopes)
         write_scopes = build_write_scopes(base_dir, raw_write_scopes)
+        exec_paths = build_exec_allowlist(raw_exec_programs)
+        env_values = build_env_allowlist(raw_env_names)
     except YayanError as exc:
         _stderr(exc.format())
         return 1
@@ -276,6 +316,8 @@ def _cmd_script_run(args):
         args=script_args,
         read_scopes=scopes,
         write_scopes=write_scopes,
+        exec_paths=exec_paths,
+        env_values=env_values,
     )
     interp = Interpreter(
         filename=path, scenario="脚本", script_context=context

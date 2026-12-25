@@ -1,14 +1,27 @@
-"""v0.14 `.脚本` 场景：预处理、读写权限、路径边界与内置（见 docs/22、docs/23）。"""
+"""v0.15 `.脚本` 场景：预处理、读写/执行/环境权限、路径边界与内置（见 docs/22–docs/24）。"""
 import os
 import re
+import shutil
+import signal
 import stat
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 from .ast_nodes import For, FuncDef, If, ImportStmt, VisualImport, While
 from .errors import YayanExit, YayanScriptError, YayanUsageError
+from .values import YayanDict
 
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
+_ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+# 执行协议常量：固定 10 秒超时、每流 1 MiB 上限；测试可注入较短常量。
+EXEC_TIMEOUT_SECONDS = 10
+EXEC_OUTPUT_LIMIT_BYTES = 1024 * 1024
+_EXEC_READ_CHUNK = 65536
+_EXEC_POLL_INTERVAL = 0.01
 
 
 class ReadScope:
@@ -31,13 +44,23 @@ class WriteScope:
 
 
 class ScriptContext:
-    """脚本运行上下文：工作目录基准、参数列表、读范围与写范围（默认空 = 默认拒绝）。"""
+    """脚本运行上下文：工作目录基准、参数列表、读写范围、执行白名单与环境白名单。"""
 
-    def __init__(self, base_dir, args=None, read_scopes=None, write_scopes=None):
+    def __init__(
+        self,
+        base_dir,
+        args=None,
+        read_scopes=None,
+        write_scopes=None,
+        exec_paths=None,
+        env_values=None,
+    ):
         self.base_dir = os.path.realpath(base_dir)
         self.args = list(args) if args is not None else []
         self.read_scopes = list(read_scopes) if read_scopes is not None else []
         self.write_scopes = list(write_scopes) if write_scopes is not None else []
+        self.exec_paths = tuple(exec_paths) if exec_paths is not None else ()
+        self.env_values = dict(env_values) if env_values is not None else {}
 
 
 def default_script_context(filename=None):
@@ -109,6 +132,300 @@ def build_write_scopes(base_dir, raw_scopes):
             raise YayanUsageError(f"范围不是目录：{raw}")
         scopes.append(WriteScope(target_real))
     return scopes
+
+
+def _is_executable_file(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        return False
+    if os.name == "nt":
+        ext = os.path.splitext(path)[1].lower()
+        pathext = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        exts = {item.lower() for item in pathext.split(";") if item}
+        if ext not in exts:
+            return False
+    return os.access(path, os.X_OK)
+
+
+def _resolve_startup_program(raw):
+    if raw == "" or "\x00" in raw:
+        raise YayanUsageError(f"程序无效：{raw}")
+    if os.path.isabs(raw):
+        candidate = os.path.realpath(raw)
+        if not os.path.exists(candidate):
+            raise YayanUsageError(f"找不到可执行程序：{raw}")
+        if not _is_executable_file(candidate):
+            raise YayanUsageError(f"程序不可执行：{raw}")
+        return candidate
+    if "/" in raw or "\\" in raw or _DRIVE_RE.match(raw) is not None:
+        raise YayanUsageError(f"程序无效：{raw}")
+    found = shutil.which(raw)
+    if not found:
+        raise YayanUsageError(f"找不到可执行程序：{raw}")
+    candidate = os.path.realpath(found)
+    if not os.path.exists(candidate):
+        raise YayanUsageError(f"找不到可执行程序：{raw}")
+    if not _is_executable_file(candidate):
+        raise YayanUsageError(f"程序不可执行：{raw}")
+    return candidate
+
+
+def build_exec_allowlist(raw_programs):
+    """启动时校验并固化 --allow-exec 程序为真实路径集合；失败抛 YayanUsageError。"""
+    resolved = []
+    seen = set()
+    for raw in raw_programs:
+        candidate = _resolve_startup_program(raw)
+        key = os.path.normcase(candidate)
+        if key not in seen:
+            seen.add(key)
+            resolved.append(candidate)
+    return tuple(resolved)
+
+
+def build_env_allowlist(raw_names):
+    """启动时校验 --allow-env 变量名并固定宿主环境取值；失败抛 YayanUsageError。"""
+    captured = {}
+    for raw in raw_names:
+        if not isinstance(raw, str) or _ENV_NAME_RE.fullmatch(raw) is None:
+            raise YayanUsageError(f"环境变量名无效：{raw}")
+        if raw not in captured:
+            captured[raw] = os.environ.get(raw)
+    return captured
+
+
+def _format_number(value):
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _minimal_child_env():
+    env = {
+        "PATH": os.defpath,
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+    }
+    if os.name == "nt":
+        root = os.environ.get("SYSTEMROOT") or os.environ.get("SystemRoot")
+        if root:
+            env["SYSTEMROOT"] = root
+    return env
+
+
+def _resolve_request_program(raw):
+    if raw == "" or "\x00" in raw:
+        return None
+    if os.path.isabs(raw):
+        return os.path.realpath(raw)
+    if "/" in raw or "\\" in raw or _DRIVE_RE.match(raw) is not None:
+        return None
+    found = shutil.which(raw)
+    if not found:
+        return None
+    return os.path.realpath(found)
+
+
+def _match_allowed_program(ctx, raw):
+    candidate = _resolve_request_program(raw)
+    if candidate is None:
+        return None
+    key = os.path.normcase(candidate)
+    for allowed in ctx.exec_paths:
+        if os.path.normcase(allowed) == key:
+            return allowed
+    return None
+
+
+def _env_lookup(env_values, name):
+    if name in env_values:
+        return True, env_values[name]
+    if os.name == "nt":
+        folded = name.casefold()
+        for key, value in env_values.items():
+            if key.casefold() == folded:
+                return True, value
+    return False, None
+
+
+def _kill_process_tree(proc):
+    if proc.poll() is not None:
+        return
+    if os.name == "posix":
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                proc.kill()
+            except OSError:
+                pass
+    elif os.name == "nt":
+        taskkill = os.path.join(
+            os.environ.get("SYSTEMROOT", ""), "System32", "taskkill.exe"
+        )
+        if not os.path.isfile(taskkill):
+            taskkill = "taskkill"
+        try:
+            subprocess.run(
+                [taskkill, "/F", "/T", "/PID", str(proc.pid)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+        except Exception:
+            pass
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    else:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def _execute_program(ctx, exe, raw_program, argv, node, interp):
+    timeout = EXEC_TIMEOUT_SECONDS
+    limit = EXEC_OUTPUT_LIMIT_BYTES
+    kwargs = {
+        "shell": False,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "cwd": ctx.base_dir,
+        "env": _minimal_child_env(),
+        "close_fds": True,
+    }
+    if os.name == "posix":
+        kwargs["start_new_session"] = True
+    elif os.name == "nt":
+        kwargs["creationflags"] = getattr(
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+        )
+    try:
+        proc = subprocess.Popen([exe, *argv], **kwargs)
+    except (OSError, ValueError):
+        script_error(
+            "执行",
+            f"执行失败：无法启动：{raw_program}",
+            node,
+            interp,
+        )
+
+    buffers = {"标准输出": bytearray(), "标准错误": bytearray()}
+    overflow = {"标准输出": False, "标准错误": False}
+    overflow_event = threading.Event()
+
+    def pump(stream, key):
+        try:
+            fd = stream.fileno()
+            while True:
+                chunk = os.read(fd, _EXEC_READ_CHUNK)
+                if not chunk:
+                    break
+                if len(buffers[key]) + len(chunk) > limit:
+                    overflow[key] = True
+                    overflow_event.set()
+                    break
+                buffers[key].extend(chunk)
+        except (OSError, ValueError):
+            pass
+
+    threads = [
+        threading.Thread(
+            target=pump, args=(proc.stdout, "标准输出"), daemon=True
+        ),
+        threading.Thread(
+            target=pump, args=(proc.stderr, "标准错误"), daemon=True
+        ),
+    ]
+    for thread in threads:
+        thread.start()
+
+    started = time.monotonic()
+    timed_out = False
+    while True:
+        if proc.poll() is not None:
+            break
+        if overflow_event.is_set():
+            break
+        if time.monotonic() - started >= timeout:
+            timed_out = True
+            break
+        time.sleep(_EXEC_POLL_INTERVAL)
+
+    overflowed = overflow_event.is_set()
+    if proc.poll() is None and (overflowed or timed_out):
+        _kill_process_tree(proc)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=1)
+            except Exception:
+                pass
+
+    for thread in threads:
+        thread.join(timeout=2.0)
+    for stream in (proc.stdout, proc.stderr):
+        try:
+            stream.close()
+        except Exception:
+            pass
+
+    if overflowed or any(overflow.values()):
+        script_error(
+            "执行",
+            f"执行失败：输出超过上限（{_format_number(limit)} 字节）：{raw_program}",
+            node,
+            interp,
+        )
+    if timed_out:
+        script_error(
+            "执行",
+            f"执行失败：超时（{_format_number(timeout)} 秒）：{raw_program}",
+            node,
+            interp,
+        )
+    if proc.returncode is None:
+        _kill_process_tree(proc)
+        try:
+            proc.wait(timeout=2)
+        except Exception:
+            pass
+    try:
+        stdout_text = bytes(buffers["标准输出"]).decode("utf-8")
+    except UnicodeDecodeError:
+        script_error(
+            "执行",
+            f"执行失败：标准输出不是有效的 UTF-8：{raw_program}",
+            node,
+            interp,
+        )
+    try:
+        stderr_text = bytes(buffers["标准错误"]).decode("utf-8")
+    except UnicodeDecodeError:
+        script_error(
+            "执行",
+            f"执行失败：标准错误不是有效的 UTF-8：{raw_program}",
+            node,
+            interp,
+        )
+    result = YayanDict()
+    result.set("退出码", proc.returncode if proc.returncode is not None else -1)
+    result.set("标准输出", stdout_text)
+    result.set("标准错误", stderr_text)
+    return result
 
 
 def script_error(kind, message, node=None, interp=None, filename=None):
@@ -378,6 +695,46 @@ def _fn_退出(interp, args, node):
     raise YayanExit(code)
 
 
+def _fn_执行(interp, args, node):
+    _check_arity(interp, "执行", args, 2, node)
+    raw_program = args[0]
+    if not isinstance(raw_program, str):
+        script_error("执行", "类型不符：执行 的程序必须是字符串", node, interp)
+    raw_args = args[1]
+    if type(raw_args) is not list or any(
+        not isinstance(item, str) for item in raw_args
+    ):
+        script_error(
+            "执行", "类型不符：执行 的参数必须是字符串列表", node, interp
+        )
+    program = str(raw_program)
+    argv = [str(item) for item in raw_args]
+    if "\x00" in program or any("\x00" in item for item in argv):
+        script_error(
+            "执行", "执行失败：程序或参数包含非法字符", node, interp
+        )
+    ctx = _context(interp)
+    exe = _match_allowed_program(ctx, program)
+    if exe is None:
+        script_error("权限", f"未授权执行程序：{program}", node, interp)
+    return _execute_program(ctx, exe, program, argv, node, interp)
+
+
+def _fn_环境(interp, args, node):
+    _check_arity(interp, "环境", args, 1, node)
+    raw = args[0]
+    if not isinstance(raw, str):
+        script_error("环境", "类型不符：环境 的名称必须是字符串", node, interp)
+    name = str(raw)
+    if _ENV_NAME_RE.fullmatch(name) is None:
+        script_error("环境", f"环境变量名无效：{name}", node, interp)
+    ctx = _context(interp)
+    found, value = _env_lookup(ctx.env_values, name)
+    if not found:
+        script_error("权限", f"未授权读取环境变量：{name}", node, interp)
+    return value
+
+
 SCRIPT_FNS = {
     "参数": _fn_参数,
     "错误输出": _fn_错误输出,
@@ -385,4 +742,6 @@ SCRIPT_FNS = {
     "写文件": _fn_写文件,
     "列目录": _fn_列目录,
     "退出": _fn_退出,
+    "执行": _fn_执行,
+    "环境": _fn_环境,
 }

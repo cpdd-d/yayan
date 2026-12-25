@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "yayan"
-version = "0.14.0"
-description = "雅言（Yayan）v0.14 原型实现"
+version = "0.15.0"
+description = "雅言（Yayan）v0.15 原型实现"
 requires-python = ">=3.10"
 
 [tool.setuptools]
