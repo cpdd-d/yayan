@@ -81,14 +81,18 @@ class VisualImport(Node):
 
 
 class ComponentDef(Node):
-    """v0.17/v0.19 组件定义：`组件 名称(参数1, 参数2="默认") { ... }`。"""
+    """v0.17/v0.19/v0.25 组件定义：`组件 名称(参数1: 文本="默认") { ... }`。"""
 
-    def __init__(self, name, params, body, line, col, defaults=None):
+    def __init__(
+        self, name, params, body, line, col, defaults=None, param_types=None
+    ):
         super().__init__(line, col)
         self.name = name
         self.params = params
         self.body = body
         self.defaults = dict(defaults) if defaults else {}
+        # v0.25：显式声明的参数类型（参数名 → 文本/数字/布尔/任意；未声明不出现）。
+        self.param_types = dict(param_types) if param_types else {}
         # v0.21：组件局部样式（静态检查阶段填充）
         self.scope_id = None
         self.style_css = ""

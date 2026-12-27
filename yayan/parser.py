@@ -40,6 +40,7 @@ from .lexer import KEYWORDS
 
 
 TYPE_NAMES = {"int", "float", "str", "bool", "list", "func", "any", "字典"}
+COMPONENT_PARAM_TYPES = {"文本", "数字", "布尔", "任意"}
 
 
 def _attach_filename(node, filename):
@@ -255,6 +256,7 @@ class Parser:
         self.expect("LPAREN", "「(」")
         params = []
         defaults = {}
+        param_types = {}
         seen = set()
         seen_default = False
         if self.peek().kind == "IDENT":
@@ -267,21 +269,24 @@ class Parser:
                 if p in seen:
                     self.error(f"组件参数名重复：{p}", t)
                 seen.add(p)
+                ptype = None
+                if self.peek().kind == "COLON":
+                    self.advance()
+                    tt = self.peek()
+                    if (
+                        tt.kind != "IDENT"
+                        or tt.value not in COMPONENT_PARAM_TYPES
+                    ):
+                        self.error(f"未知组件参数类型：{tt.describe()}", tt)
+                    ptype = tt.value
+                    self.advance()
+                    param_types[p] = ptype
                 if self.peek().kind == "EQUAL":
                     self.advance()
-                    vt = self.peek()
-                    if vt.kind != "STRING":
-                        self.error(
-                            f"组件参数默认值必须是字符串字面量：{p}", vt
-                        )
-                    self.advance()
-                    if self.peek().kind not in ("COMMA", "RPAREN"):
-                        self.error(
-                            f"组件参数默认值必须是字符串字面量：{p}",
-                            self.peek(),
-                        )
                     seen_default = True
-                    defaults[p] = vt.value
+                    defaults[p] = self._parse_component_default(
+                        name, p, ptype
+                    )
                 else:
                     if seen_default:
                         self.error(
@@ -298,8 +303,72 @@ class Parser:
         self.expect("RPAREN", "「)」")
         body = self.parse_block()
         return ComponentDef(
-            name, params, body, t.line, t.col, defaults=defaults
+            name,
+            params,
+            body,
+            t.line,
+            t.col,
+            defaults=defaults,
+            param_types=param_types,
         )
+
+    def _parse_component_default(self, component_name, param_name, ptype):
+        def mismatch(token):
+            self.error(
+                f"组件参数默认值类型不符：组件 {component_name} 的参数「{param_name}」"
+                f"声明为 {ptype}，默认值必须是"
+                f"{'数字' if ptype == '数字' else '布尔' if ptype == '布尔' else '字符串'}字面量",
+                token,
+            )
+
+        if ptype in (None, "文本", "任意"):
+            vt = self.peek()
+            if vt.kind != "STRING":
+                if ptype is None:
+                    self.error(
+                        f"组件参数默认值必须是字符串字面量：{param_name}", vt
+                    )
+                mismatch(vt)
+            self.advance()
+            if self.peek().kind not in ("COMMA", "RPAREN"):
+                if ptype is None:
+                    self.error(
+                        f"组件参数默认值必须是字符串字面量：{param_name}",
+                        self.peek(),
+                    )
+                mismatch(self.peek())
+            return vt.value
+        if ptype == "数字":
+            start = self.peek()
+            negative = False
+            if start.kind == "MINUS":
+                negative = True
+                self.advance()
+                start = self.peek()
+            if start.kind not in ("INT", "FLOAT"):
+                mismatch(start)
+            self.advance()
+            if start.kind == "INT":
+                value = int(start.value)
+            else:
+                value = float(start.value)
+            if negative:
+                value = -value
+            if self.peek().kind not in ("COMMA", "RPAREN"):
+                mismatch(self.peek())
+            return value
+        # 布尔
+        vt = self.peek()
+        if vt.kind == "真":
+            value = True
+        elif vt.kind == "假":
+            value = False
+        else:
+            mismatch(vt)
+        self.advance()
+        if self.peek().kind not in ("COMMA", "RPAREN"):
+            mismatch(self.peek())
+        return value
 
     def parse_import(self):
         t = self.advance()

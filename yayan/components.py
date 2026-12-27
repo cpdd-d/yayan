@@ -4,22 +4,31 @@ v0.21 新增组件局部样式（scoped styles，见 docs/30）：`样式 { ... 
 CSS 子集校验、选择器作用域改写与元素作用域属性标记。
 v0.23 补全伪元素、`@keyframes` 作用域重命名与多层条件块（见 docs/32）。
 v0.24 新增插槽回退内容（见 docs/33）。
+v0.25 新增组件参数类型声明与校验（见 docs/34）。
 """
 import hashlib
 import os
 import re
 
 from .ast_nodes import (
+    BoolLit,
     Call,
     ComponentDef,
     ComponentUse,
+    DictLit,
+    FloatLit,
     ImportStmt,
+    IntLit,
+    ListLit,
     Name,
     Node,
+    NoneLit,
     Program,
     Return,
     SlotCall,
+    StringLit,
     StyleBlock,
+    Unary,
     VisualImport,
 )
 from .errors import YayanSyntaxError
@@ -44,6 +53,34 @@ def _error(message, node, fallback_filename=None):
 
 def _error_at(message, line, col, filename):
     raise YayanSyntaxError(message, line, col, filename)
+
+
+_PARAM_TYPE_EXPECTED = {"文本": "文本", "数字": "数字", "布尔": "布尔"}
+
+
+def _static_literal_type(node):
+    """v0.25：能静态确定的字面量实参类型名（沿用运行期 type_name 词汇）。"""
+    if isinstance(node, StringLit):
+        return "str"
+    if isinstance(node, IntLit):
+        return "int"
+    if isinstance(node, FloatLit):
+        return "float"
+    if isinstance(node, BoolLit):
+        return "bool"
+    if isinstance(node, NoneLit):
+        return "空"
+    if isinstance(node, ListLit):
+        return "list"
+    if isinstance(node, DictLit):
+        return "字典"
+    if (
+        isinstance(node, Unary)
+        and node.op == "-"
+        and isinstance(node.operand, (IntLit, FloatLit))
+    ):
+        return "int" if isinstance(node.operand, IntLit) else "float"
+    return None
 
 
 # ---------- v0.21 组件局部样式（scoped styles） ----------
@@ -1168,6 +1205,7 @@ class ComponentInfo:
         col,
         has_slot=False,
         defaults=None,
+        param_types=None,
         slot_names=None,
         def_node=None,
         scope_id=None,
@@ -1182,6 +1220,7 @@ class ComponentInfo:
         self.table = None
         self.def_node = def_node
         self.defaults = dict(defaults) if defaults else {}
+        self.param_types = dict(param_types) if param_types else {}
         if slot_names is not None:
             self.slot_names = list(slot_names)
         else:
@@ -1582,6 +1621,7 @@ class _Analyzer:
                 stmt.col,
                 has_slot=getattr(stmt, "slot_count", 0) > 0,
                 defaults=getattr(stmt, "defaults", None),
+                param_types=getattr(stmt, "param_types", None),
                 slot_names=getattr(stmt, "slot_names", None),
                 def_node=stmt,
                 scope_id=scope_id,
@@ -1748,6 +1788,7 @@ class _Analyzer:
                     filename,
                 )
             node.bound_names = list(params[: len(node.args)])
+            self._check_literal_arg_types(node, info, filename)
             return
         seen_named = set()
         for named_arg in named_args:
@@ -1799,6 +1840,38 @@ class _Analyzer:
                 filename,
             )
         node.bound_names = bound_names
+        self._check_literal_arg_types(node, info, filename)
+
+    def _check_literal_arg_types(self, node, info, filename):
+        """v0.25：check 阶段对显式声明的文本/数字/布尔参数检查字面量实参。"""
+        bound = getattr(node, "bound_names", [])
+        pairs = list(zip(node.args, bound[: len(node.args)]))
+        pairs.extend(
+            (named_arg.expr, name)
+            for named_arg, name in zip(
+                node.named_args, bound[len(node.args) :]
+            )
+        )
+        for arg_node, param_name in pairs:
+            ptype = info.param_types.get(param_name)
+            expected = _PARAM_TYPE_EXPECTED.get(ptype)
+            if expected is None:
+                continue
+            actual = _static_literal_type(arg_node)
+            if actual is None:
+                continue
+            ok = (
+                (ptype == "文本" and actual == "str")
+                or (ptype == "数字" and actual in ("int", "float"))
+                or (ptype == "布尔" and actual == "bool")
+            )
+            if not ok:
+                _error(
+                    f"类型不符：组件 {info.name} 的参数「{param_name}」"
+                    f"必须是{expected}，实际为 {actual}",
+                    arg_node,
+                    filename,
+                )
 
     # ---------- 递归检测 ----------
 

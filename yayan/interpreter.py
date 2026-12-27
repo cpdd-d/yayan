@@ -795,22 +795,44 @@ class Interpreter:
         arg_values = {}
         for arg_node, param_name in ordered:
             value = self.eval(arg_node, scope)
-            if not isinstance(value, str):
-                self.runtime(
-                    f"类型不符：组件 {info.name} 的参数「{param_name}」必须是字符串，"
-                    f"实际为 {self.type_name(value)}",
-                    node,
-                )
-            arg_values[param_name] = ComponentParam(str(value))
+            ptype = info.param_types.get(param_name)
+            if ptype == "数字":
+                if type(value) not in (int, float):
+                    self._component_param_type_error(
+                        info, param_name, ptype, value, node
+                    )
+                arg_values[param_name] = value
+            elif ptype == "布尔":
+                if type(value) is not bool:
+                    self._component_param_type_error(
+                        info, param_name, ptype, value, node
+                    )
+                arg_values[param_name] = value
+            elif ptype == "文本":
+                if not isinstance(value, str):
+                    self._component_param_type_error(
+                        info, param_name, ptype, value, node
+                    )
+                arg_values[param_name] = ComponentParam(str(value))
+            else:
+                if not isinstance(value, str):
+                    self._component_param_type_error(
+                        info, param_name, ptype, value, node
+                    )
+                arg_values[param_name] = ComponentParam(str(value))
         for param_name in info.params:
             if param_name not in arg_values:
-                default = info.defaults.get(param_name)
-                if default is None:
+                if param_name not in info.defaults:
                     self.runtime(
                         f"内部错误：组件 {info.name} 缺少参数「{param_name}」",
                         node,
                     )
-                arg_values[param_name] = ComponentParam(str(default))
+                default = info.defaults[param_name]
+                ptype = info.param_types.get(param_name)
+                if ptype in ("数字", "布尔"):
+                    arg_values[param_name] = default
+                else:
+                    arg_values[param_name] = ComponentParam(str(default))
         comp_scope = Scope(parent=self.builtin_scope)
         for param_name in info.params:
             comp_scope.values[param_name] = Cell(arg_values[param_name])
@@ -854,6 +876,18 @@ class Interpreter:
         if last_value is no_value:
             return ""
         return last_value
+
+    def _component_param_type_error(self, info, param_name, ptype, value, node):
+        expected = {
+            "文本": "文本",
+            "数字": "数字",
+            "布尔": "布尔",
+        }.get(ptype, "字符串")
+        self.runtime(
+            f"类型不符：组件 {info.name} 的参数「{param_name}」必须是{expected}，"
+            f"实际为 {self.type_name(value)}",
+            node,
+        )
 
     def _register_scoped_style(self, info):
         for existing, _css in self.scoped_styles:
