@@ -856,7 +856,7 @@ class Interpreter:
     def eval_component_use(self, node, scope):
         info = node.resolved
         if info is None:
-            self.runtime(f"内部错误：未解析的组件使用：{node.name}", node)
+            self.runtime(f"内部错误：未解析的组件使用：{node.display_name}", node)
         bound_names = getattr(node, "bound_names", None)
         if bound_names is None:
             names = list(info.params[: len(node.args)]) + [
@@ -929,7 +929,7 @@ class Interpreter:
         previous_in_fallback = self._in_fallback_code
         self._in_slot_code = False
         self._in_fallback_code = False
-        self.frames.append(info.name)
+        self.frames.append(node.display_name)
         self._component_depth += 1
         self._slot_frames.append((info, slot_provider))
         if info.style_css:
@@ -972,8 +972,8 @@ class Interpreter:
         return result
 
     def _apply_passthrough_attrs(self, info, node, result, attrs, owner_token):
-        no_root = f"组件 {info.name} 没有根元素，不能接收透传属性"
-        multi_root = f"组件 {info.name} 有多个根元素，不能接收透传属性"
+        no_root = f"组件 {node.display_name} 没有根元素，不能接收透传属性"
+        multi_root = f"组件 {node.display_name} 有多个根元素，不能接收透传属性"
         if not isinstance(result, str):
             self.runtime(no_root, node)
         text = str(result)
@@ -1020,7 +1020,7 @@ class Interpreter:
             "布尔": "布尔",
         }.get(ptype, "字符串")
         self.runtime(
-            f"类型不符：组件 {info.name} 的参数「{param_name}」必须是{expected}，"
+            f"类型不符：组件 {node.display_name} 的参数「{param_name}」必须是{expected}，"
             f"实际为 {self.type_name(value)}",
             node,
         )

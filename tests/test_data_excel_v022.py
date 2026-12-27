@@ -103,13 +103,13 @@ class _StyleMixin(_XlsxMixin):
 class DataExcelVersionAndApiTests(_StyleMixin, unittest.TestCase):
     def test_version_and_six_suffix_message(self):
         self.require_impl()
-        self.assert_ok(self.run_cli("version"), "雅言 v0.26.0\n")
+        self.assert_ok(self.run_cli("version"), "雅言 v0.27.0\n")
         bad = self.write_named("x.html", program("言(1)"))
         res = run_yayan("check", str(bad))
         self.assert_error(
             res,
             "后缀",
-            "v0.26 支持 .雅言、.网页、.视觉、.数据、.脚本、.组件",
+            "v0.27 支持 .雅言、.网页、.视觉、.数据、.脚本、.组件",
         )
 
     def test_write_arity_errors(self):

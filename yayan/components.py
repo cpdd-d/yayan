@@ -6,6 +6,7 @@ v0.23 补全伪元素、`@keyframes` 作用域重命名与多层条件块（见 
 v0.24 新增插槽回退内容（见 docs/33）。
 v0.25 新增组件参数类型声明与校验（见 docs/34）。
 v0.26 新增 `.组件` 属性透传（见 docs/35）。
+v0.27 新增组件导入命名空间、组件别名与目录索引（见 docs/36）。
 """
 import hashlib
 import os
@@ -15,6 +16,7 @@ from .ast_nodes import (
     BoolLit,
     Call,
     ComponentDef,
+    ComponentImport,
     ComponentUse,
     DictLit,
     FloatLit,
@@ -37,6 +39,51 @@ from .lexer import Lexer
 from .parser import Parser
 
 _ERROR_PREFIX = "组件引入失败："
+_RUNTIME_IMPORT_SUFFIXES = (
+    ".视觉",
+    ".网页",
+    ".js",
+    ".cjs",
+    ".mjs",
+    ".ts",
+    ".mts",
+    ".cts",
+)
+
+
+def _resolve_path_spec(spec, current_path):
+    if os.path.isabs(spec):
+        return os.path.normpath(spec)
+    base = os.path.dirname(os.path.abspath(current_path))
+    return os.path.normpath(os.path.join(base, spec))
+
+
+def _visual_import_is_directory(spec, current_path):
+    """v0.27：无别名 `引 "<路径>";` 是否按目录导入（无后缀且是目录或以 / 结尾）。"""
+    if spec.startswith(("node:", "npm:")):
+        return False
+    if spec.endswith(".组件"):
+        return False
+    if spec.endswith("/") or spec.endswith(os.sep):
+        return True
+    return os.path.isdir(_resolve_path_spec(spec, current_path))
+
+
+def _import_stmt_is_directory(spec, current_path):
+    """v0.27：`引 "<目录>" 为 <命名空间>;` 的目录意图判定（保留运行时 JS/视觉导入）。"""
+    if spec.startswith(("node:", "npm:")):
+        return False
+    if spec.endswith(".组件"):
+        return False
+    if spec.endswith(_RUNTIME_IMPORT_SUFFIXES):
+        return False
+    if spec.endswith("/") or spec.endswith(os.sep):
+        return True
+    if os.path.isdir(_resolve_path_spec(spec, current_path)):
+        return True
+    if "/" in spec or os.sep in spec:
+        return True
+    return False
 
 
 def _slot_label(name):
@@ -1243,6 +1290,8 @@ class _Unit:
         self.mode = mode
         self.local_defs = {}
         self.table = {}
+        self.namespaces = {}
+        self.aliases = set()
         self.import_nodes = []
 
 
@@ -1265,6 +1314,30 @@ class _Analyzer:
             return real_path.replace(os.sep, "/")
         return rel.replace(os.sep, "/")
 
+    def display_dir(self, real_path):
+        try:
+            rel = os.path.relpath(real_path, self.root_dir)
+        except ValueError:
+            return real_path.replace(os.sep, "/").rstrip("/") + "/"
+        if rel == ".." or rel.startswith(".." + os.sep):
+            return real_path.replace(os.sep, "/").rstrip("/") + "/"
+        if rel == ".":
+            return "./"
+        return rel.replace(os.sep, "/") + "/"
+
+    def _check_cycle(self, target_real, target_display, node, path):
+        for index, (active_real, _) in enumerate(self.stack):
+            if active_real == target_real:
+                chain = [name for _, name in self.stack[index:]]
+                chain.append(target_display)
+                _error("组件引入循环：" + " → ".join(chain), node, path)
+
+    def _is_directory_visual_import(self, spec, current_path):
+        return _visual_import_is_directory(spec, current_path)
+
+    def _is_directory_import_stmt(self, spec, current_path):
+        return _import_stmt_is_directory(spec, current_path)
+
     # ---------- 路径 / 引入校验 ----------
 
     @staticmethod
@@ -1273,6 +1346,129 @@ class _Analyzer:
             return os.path.normpath(spec)
         base = os.path.dirname(os.path.abspath(current_path))
         return os.path.normpath(os.path.join(base, spec))
+
+    def _resolve_directory(self, spec, node, current_path):
+        if spec.startswith(("node:", "npm:")):
+            _error(
+                f"{_ERROR_PREFIX}不支持 node: 或 npm: 说明符：{spec}",
+                node,
+                current_path,
+            )
+        target_abs = self._resolve_spec(spec, current_path)
+        if not os.path.exists(target_abs):
+            _error(
+                f"{_ERROR_PREFIX}找不到目录：{spec}", node, current_path
+            )
+        if not os.path.isdir(target_abs):
+            _error(f"{_ERROR_PREFIX}不是目录：{spec}", node, current_path)
+        try:
+            names = sorted(os.listdir(target_abs))
+        except OSError:
+            _error(
+                f"{_ERROR_PREFIX}找不到目录：{spec}", node, current_path
+            )
+        files = []
+        for name in names:
+            if name.startswith("."):
+                continue
+            if not name.endswith(".组件"):
+                continue
+            entry_abs = os.path.join(target_abs, name)
+            if not os.path.isfile(entry_abs):
+                continue
+            files.append((name, entry_abs))
+        if not files:
+            _error(
+                f"{_ERROR_PREFIX}目录为空或没有 .组件 文件：{spec}",
+                node,
+                current_path,
+            )
+        return target_abs, files
+
+    def _validate_explicit_component_spec(
+        self, spec, node, current_path, *, in_component_file=False
+    ):
+        """v0.27：显式组件引入（`的`/`入`）目标为 `.组件` 文件或目录。"""
+        if spec.startswith(("node:", "npm:")):
+            self._validate_component_spec(spec, node, current_path)
+        if spec.endswith(".组件"):
+            self._validate_component_spec(spec, node, current_path)
+            return
+        if spec.endswith(_RUNTIME_IMPORT_SUFFIXES):
+            if in_component_file:
+                _error(
+                    self._component_file_import_message(spec),
+                    node,
+                    current_path,
+                )
+            ext = os.path.splitext(spec)[1]
+            _error(
+                f"{_ERROR_PREFIX}不支持的引入后缀：{ext}（仅支持 .组件 或目录）：{spec}",
+                node,
+                current_path,
+            )
+        # 其余按目录处理（存在则校验目录内容，不存在报找不到目录）
+        self._resolve_directory(spec, node, current_path)
+
+    def _load_file_unit(self, target_abs, target_real, spec, node, current_path):
+        target_unit = self.units.get(target_real)
+        if target_unit is not None:
+            return target_unit
+        try:
+            with open(target_abs, "rb") as f:
+                data = f.read()
+        except OSError:
+            _error(f"{_ERROR_PREFIX}找不到文件：{spec}", node, current_path)
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            _error(
+                f"{_ERROR_PREFIX}文件不是有效的 UTF-8：{spec}",
+                node,
+                current_path,
+            )
+        child_program = Parser(
+            Lexer(text, filename=target_abs).tokenize(),
+            filename=target_abs,
+        ).parse()
+        target_unit = self._load_unit(
+            child_program, target_abs, target_real, "component"
+        )
+        self.units[target_real] = target_unit
+        return target_unit
+
+    def _load_directory_file(
+        self, entry_abs, entry_real, dir_spec, name, node, current_path
+    ):
+        target_unit = self.units.get(entry_real)
+        if target_unit is not None:
+            return target_unit
+        try:
+            with open(entry_abs, "rb") as f:
+                data = f.read()
+        except OSError:
+            shown = os.path.join(dir_spec, name).replace(os.sep, "/")
+            _error(
+                f"{_ERROR_PREFIX}找不到文件：{shown}", node, current_path
+            )
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            shown = os.path.join(dir_spec, name).replace(os.sep, "/")
+            _error(
+                f"{_ERROR_PREFIX}文件不是有效的 UTF-8：{shown}",
+                node,
+                current_path,
+            )
+        child_program = Parser(
+            Lexer(text, filename=entry_abs).tokenize(),
+            filename=entry_abs,
+        ).parse()
+        target_unit = self._load_unit(
+            child_program, entry_abs, entry_real, "component"
+        )
+        self.units[entry_real] = target_unit
+        return target_unit
 
     def _validate_component_spec(self, spec, node, current_path):
         if spec.startswith(("node:", "npm:")):
@@ -1410,9 +1606,17 @@ class _Analyzer:
                         enclosing_component=enclosing_component,
                     )
                 return
+            if isinstance(node, ComponentImport):
+                _error(
+                    "组件引入位置错误：组件引入必须位于文件顶部（所有组件定义与其它语句之前），且不能嵌套",
+                    node,
+                    filename,
+                )
             if isinstance(node, VisualImport):
                 spec = node.module
-                if spec.endswith(".组件"):
+                if spec.endswith(".组件") or self._is_directory_visual_import(
+                    spec, filename
+                ):
                     _error(
                         "组件引入位置错误：组件引入必须位于文件顶部（所有组件定义与其它语句之前），且不能嵌套",
                         node,
@@ -1423,13 +1627,21 @@ class _Analyzer:
                 _error(f"仅 .视觉 文件支持视觉引入：{spec}", node, filename)
             if isinstance(node, ImportStmt):
                 module = node.module
+                if module.endswith(".组件"):
+                    _error(
+                        self._alias_import_message(module, mode == "component"),
+                        node,
+                        filename,
+                    )
+                if self._is_directory_import_stmt(module, filename):
+                    _error(
+                        "组件引入位置错误：组件引入必须位于文件顶部（所有组件定义与其它语句之前），且不能嵌套",
+                        node,
+                        filename,
+                    )
                 if mode == "component":
                     _error(
                         self._alias_import_message(module, True), node, filename
-                    )
-                if module.endswith(".组件"):
-                    _error(
-                        self._alias_import_message(module, False), node, filename
                     )
             if isinstance(node, Return):
                 if in_fallback:
@@ -1469,20 +1681,59 @@ class _Analyzer:
         for stmt in program.stmts:
             if isinstance(stmt, VisualImport):
                 spec = stmt.module
-                if not spec.endswith(".组件"):
+                if spec.endswith(".组件"):
+                    if seen_def:
+                        _error(
+                            "组件引入位置错误：组件引入必须位于文件顶部（所有组件定义与其它语句之前），且不能嵌套",
+                            stmt,
+                            path,
+                        )
+                    self._validate_component_spec(spec, stmt, path)
+                    imports.append(stmt)
+                elif self._is_directory_visual_import(spec, path):
+                    if seen_def:
+                        _error(
+                            "组件引入位置错误：组件引入必须位于文件顶部（所有组件定义与其它语句之前），且不能嵌套",
+                            stmt,
+                            path,
+                        )
+                    imports.append(stmt)
+                else:
                     _error(
                         self._component_file_import_message(spec), stmt, path
                     )
+            elif isinstance(stmt, ComponentImport):
                 if seen_def:
                     _error(
                         "组件引入位置错误：组件引入必须位于文件顶部（所有组件定义与其它语句之前），且不能嵌套",
                         stmt,
                         path,
                     )
-                self._validate_component_spec(spec, stmt, path)
+                self._validate_explicit_component_spec(
+                    stmt.module, stmt, path, in_component_file=True
+                )
                 imports.append(stmt)
             elif isinstance(stmt, ImportStmt):
-                _error(self._alias_import_message(stmt.module, True), stmt, path)
+                if stmt.module.endswith(".组件"):
+                    _error(
+                        self._alias_import_message(stmt.module, True),
+                        stmt,
+                        path,
+                    )
+                if self._is_directory_import_stmt(stmt.module, path):
+                    if seen_def:
+                        _error(
+                            "组件引入位置错误：组件引入必须位于文件顶部（所有组件定义与其它语句之前），且不能嵌套",
+                            stmt,
+                            path,
+                        )
+                    imports.append(stmt)
+                else:
+                    _error(
+                        self._alias_import_message(stmt.module, True),
+                        stmt,
+                        path,
+                    )
             elif isinstance(stmt, ComponentDef):
                 seen_def = True
                 local_defs.append(stmt)
@@ -1533,12 +1784,31 @@ class _Analyzer:
                         )
                     self._validate_component_spec(spec, stmt, path)
                     imports.append(stmt)
+                elif self._is_directory_visual_import(spec, path):
+                    if seen_content:
+                        _error(
+                            "组件引入位置错误：组件引入必须位于文件顶部（所有组件定义与其它语句之前），且不能嵌套",
+                            stmt,
+                            path,
+                        )
+                    imports.append(stmt)
                 elif spec.endswith(".视觉"):
                     _error(
                         f"仅 .视觉 文件支持视觉引入：{spec}", stmt, path
                     )
                 else:
                     self._validate_component_spec(spec, stmt, path)
+            elif isinstance(stmt, ComponentImport):
+                if seen_content:
+                    _error(
+                        "组件引入位置错误：组件引入必须位于文件顶部（所有组件定义与其它语句之前），且不能嵌套",
+                        stmt,
+                        path,
+                    )
+                self._validate_explicit_component_spec(
+                    stmt.module, stmt, path, in_component_file=False
+                )
+                imports.append(stmt)
             elif isinstance(stmt, ImportStmt):
                 if stmt.module.endswith(".组件"):
                     _error(
@@ -1546,6 +1816,14 @@ class _Analyzer:
                         stmt,
                         path,
                     )
+                if self._is_directory_import_stmt(stmt.module, path):
+                    if seen_content:
+                        _error(
+                            "组件引入位置错误：组件引入必须位于文件顶部（所有组件定义与其它语句之前），且不能嵌套",
+                            stmt,
+                            path,
+                        )
+                    imports.append(stmt)
             elif isinstance(stmt, ComponentDef):
                 seen_content = True
                 if stmt.name in seen_names:
@@ -1649,60 +1927,28 @@ class _Analyzer:
         try:
             imported_reals = set()
             for node in imports:
-                spec = node.module
-                self._validate_component_spec(spec, node, path)
-                target_abs = self._resolve_spec(spec, path)
-                target_real = os.path.realpath(target_abs)
-                for index, (active_real, _) in enumerate(self.stack):
-                    if active_real == target_real:
-                        chain = [name for _, name in self.stack[index:]]
-                        chain.append(self.display(target_real))
-                        _error(
-                            "组件引入循环：" + " → ".join(chain),
-                            node,
-                            path,
-                        )
-                if target_real in imported_reals:
-                    continue
-                imported_reals.add(target_real)
-                target_unit = self.units.get(target_real)
-                if target_unit is None:
-                    try:
-                        with open(target_abs, "rb") as f:
-                            data = f.read()
-                    except OSError:
-                        _error(
-                            f"{_ERROR_PREFIX}找不到文件：{spec}",
-                            node,
-                            path,
-                        )
-                    try:
-                        text = data.decode("utf-8-sig")
-                    except UnicodeDecodeError:
-                        _error(
-                            f"{_ERROR_PREFIX}文件不是有效的 UTF-8：{spec}",
-                            node,
-                            path,
-                        )
-                    child_program = Parser(
-                        Lexer(text, filename=target_abs).tokenize(),
-                        filename=target_abs,
-                    ).parse()
-                    target_unit = self._load_unit(
-                        child_program,
-                        target_abs,
-                        target_real,
-                        "component",
+                if isinstance(node, ComponentImport):
+                    self._process_component_import(
+                        node, unit, path, imported_reals
                     )
-                    self.units[target_real] = target_unit
-                for name, target_info in target_unit.local_defs.items():
-                    if name in unit.table:
-                        _error(
-                            f"组件重名：{name}（与本地或其它引入的组件重名）",
-                            node,
-                            path,
+                elif isinstance(node, VisualImport):
+                    if node.module.endswith(".组件"):
+                        self._process_flat_file_import(
+                            node, unit, path, imported_reals
                         )
-                    unit.table[name] = target_info
+                    else:
+                        self._process_directory_import(
+                            node, unit, path, imported_reals, "flat"
+                        )
+                else:
+                    self._process_directory_import(
+                        node,
+                        unit,
+                        path,
+                        imported_reals,
+                        "namespace",
+                        alias=node.alias,
+                    )
         finally:
             self.stack.pop()
 
@@ -1712,12 +1958,12 @@ class _Analyzer:
         # 解析当前文件内的组件使用
         if mode == "web":
             for stmt in program.stmts:
-                if isinstance(stmt, VisualImport):
-                    if stmt.module.endswith(".组件"):
-                        continue
+                if isinstance(stmt, (VisualImport, ComponentImport)):
                     continue
                 if isinstance(stmt, ImportStmt):
-                    if stmt.module.endswith(".组件"):
+                    if stmt.module.endswith(".组件") or self._is_directory_import_stmt(
+                        stmt.module, path
+                    ):
                         continue
                     self._resolve_use_nodes(stmt, unit, None, path, mode)
                 elif isinstance(stmt, ComponentDef):
@@ -1733,32 +1979,251 @@ class _Analyzer:
             self.units.setdefault(real, unit)
         return unit
 
+    # ---------- v0.27 组件别名 / 命名空间 / 目录索引 ----------
+
+    def _bind_namespace(self, unit, alias, exports, node, path):
+        if alias in unit.namespaces:
+            _error(
+                f"组件命名空间重名：{alias}（同一文件内命名空间别名必须唯一）",
+                node,
+                path,
+            )
+        if alias in unit.table:
+            _error(
+                f"组件别名冲突：{alias}（命名空间别名与组件名重名）",
+                node,
+                path,
+            )
+        unit.namespaces[alias] = dict(exports)
+        unit.aliases.add(alias)
+
+    def _bind_component_alias(self, unit, alias, info, node, path):
+        if alias in unit.aliases:
+            _error(
+                f"组件别名冲突：{alias}（与命名空间别名重名）",
+                node,
+                path,
+            )
+        if alias in unit.table:
+            _error(
+                f"组件别名冲突：{alias}（与本地或其它引入的组件重名）",
+                node,
+                path,
+            )
+        unit.table[alias] = info
+
+    def _merge_flat_defs(self, unit, target_unit, node, path):
+        for name, target_info in target_unit.local_defs.items():
+            if name in unit.table:
+                _error(
+                    f"组件重名：{name}（与本地或其它引入的组件重名）",
+                    node,
+                    path,
+                )
+            if name in unit.aliases:
+                _error(
+                    f"组件别名冲突：{name}（命名空间别名与组件名重名）",
+                    node,
+                    path,
+                )
+            unit.table[name] = target_info
+
+    def _process_flat_file_import(self, node, unit, path, imported_reals):
+        spec = node.module
+        self._validate_component_spec(spec, node, path)
+        target_abs = self._resolve_spec(spec, path)
+        target_real = os.path.realpath(target_abs)
+        self._check_cycle(
+            target_real, self.display(target_real), node, path
+        )
+        if target_real in imported_reals:
+            return
+        imported_reals.add(target_real)
+        target_unit = self._load_file_unit(
+            target_abs, target_real, spec, node, path
+        )
+        self._merge_flat_defs(unit, target_unit, node, path)
+
+    def _process_component_import(self, node, unit, path, imported_reals):
+        spec = node.module
+        if spec.endswith(".组件"):
+            target_abs = self._resolve_spec(spec, path)
+            target_real = os.path.realpath(target_abs)
+            self._check_cycle(
+                target_real, self.display(target_real), node, path
+            )
+            target_unit = self._load_file_unit(
+                target_abs, target_real, spec, node, path
+            )
+            if node.namespace:
+                self._bind_namespace(
+                    unit,
+                    node.alias,
+                    target_unit.local_defs,
+                    node,
+                    path,
+                )
+                return
+            info = target_unit.local_defs.get(node.member)
+            if info is None:
+                _error(
+                    f"{_ERROR_PREFIX}找不到组件：{node.member}（{spec}）",
+                    node,
+                    path,
+                )
+            self._bind_component_alias(unit, node.alias, info, node, path)
+            return
+        if node.namespace:
+            self._process_directory_import(
+                node,
+                unit,
+                path,
+                imported_reals,
+                "namespace",
+                alias=node.alias,
+            )
+        else:
+            self._process_directory_import(
+                node,
+                unit,
+                path,
+                imported_reals,
+                "member",
+                alias=node.alias,
+                member=node.member,
+            )
+
+    def _process_directory_import(
+        self,
+        node,
+        unit,
+        path,
+        imported_reals,
+        kind,
+        alias=None,
+        member=None,
+    ):
+        spec = node.module
+        dir_abs, files = self._resolve_directory(spec, node, path)
+        dir_real = os.path.realpath(dir_abs)
+        dir_display = self.display_dir(dir_real)
+        self._check_cycle(dir_real, dir_display, node, path)
+        self.stack.append((dir_real, dir_display))
+        try:
+            if kind == "flat":
+                for name, entry_abs in files:
+                    entry_real = os.path.realpath(entry_abs)
+                    self._check_cycle(
+                        entry_real, self.display(entry_real), node, path
+                    )
+                    if entry_real in imported_reals:
+                        continue
+                    imported_reals.add(entry_real)
+                    entry_unit = self._load_directory_file(
+                        entry_abs,
+                        entry_real,
+                        spec,
+                        name,
+                        node,
+                        path,
+                    )
+                    self._merge_flat_defs(unit, entry_unit, node, path)
+                return
+            exports = {}
+            seen_reals = set()
+            for name, entry_abs in files:
+                entry_real = os.path.realpath(entry_abs)
+                self._check_cycle(
+                    entry_real, self.display(entry_real), node, path
+                )
+                if entry_real in seen_reals:
+                    continue
+                seen_reals.add(entry_real)
+                entry_unit = self._load_directory_file(
+                    entry_abs, entry_real, spec, name, node, path
+                )
+                for comp_name, comp_info in entry_unit.local_defs.items():
+                    if comp_name in exports:
+                        _error(
+                            f"组件命名空间重名：{comp_name}"
+                            f"（目录 {spec} 中多个文件定义同名组件）",
+                            node,
+                            path,
+                        )
+                    exports[comp_name] = comp_info
+            if kind == "namespace":
+                self._bind_namespace(unit, alias, exports, node, path)
+                return
+            if member not in exports:
+                _error(
+                    f"{_ERROR_PREFIX}找不到组件：{member}（{spec}）",
+                    node,
+                    path,
+                )
+            self._bind_component_alias(
+                unit, alias, exports[member], node, path
+            )
+        finally:
+            self.stack.pop()
+
     def _resolve_use_nodes(self, root, unit, owner, path, mode, root_is_stmt=False):
         nodes = [root] if root_is_stmt else list(iter_nodes(root))
         for node in nodes:
             if not isinstance(node, ComponentUse):
                 continue
-            info = unit.table.get(node.name)
             filename = getattr(node, "filename", None) or path
-            if info is None:
-                if mode == "web":
+            namespace = getattr(node, "namespace", None)
+            if namespace is not None:
+                exports = unit.namespaces.get(namespace)
+                if exports is None:
+                    if mode == "web":
+                        _error(
+                            f"未定义的组件命名空间：{namespace}"
+                            f"（在 .网页 中使用命名空间前需先 引 \"<路径>\" 入 {namespace}; "
+                            f"或 引 \"<目录>\" 为 {namespace}; 引入）",
+                            node,
+                            filename,
+                        )
                     _error(
-                        f'未定义的组件：{node.name}（在 .网页 中使用组件前需先 引 "<路径>.组件"; 引入）',
+                        f"未定义的组件命名空间：{namespace}",
                         node,
                         filename,
                     )
-                _error(f"未定义的组件：{node.name}", node, filename)
+                info = exports.get(node.name)
+                if info is None:
+                    if mode == "web":
+                        _error(
+                            f"未定义的组件：{node.display_name}"
+                            "（在 .网页 中使用命名空间组件前需先引入对应命名空间）",
+                            node,
+                            filename,
+                        )
+                    _error(
+                        f"未定义的组件：{node.display_name}",
+                        node,
+                        filename,
+                    )
+            else:
+                info = unit.table.get(node.name)
+                if info is None:
+                    if mode == "web":
+                        _error(
+                            f'未定义的组件：{node.name}（在 .网页 中使用组件前需先 引 "<路径>.组件"; 引入）',
+                            node,
+                            filename,
+                        )
+                    _error(f"未定义的组件：{node.name}", node, filename)
             self._validate_component_use_args(node, info, filename)
             for entry in node.slots:
                 if entry.name not in info.slot_names:
                     if entry.name == "默认":
                         _error(
-                            f"组件 {node.name} 未声明 插槽()，不能传入插槽片段",
+                            f"组件 {node.display_name} 未声明 插槽()，不能传入插槽片段",
                             node,
                             filename,
                         )
                     _error(
-                        f"组件 {node.name} 未声明插槽「{entry.name}」，不能传入插槽片段",
+                        f"组件 {node.display_name} 未声明插槽「{entry.name}」，不能传入插槽片段",
                         entry,
                         filename,
                     )
@@ -1771,10 +2236,11 @@ class _Analyzer:
         defaults = info.defaults
         required_count = len(params) - len(defaults)
         named_args = node.named_args
+        display = node.display_name
         if not named_args:
             if len(node.args) > len(params):
                 _error(
-                    f"参数数量不符：组件 {node.name} 需要 {len(params)} 个参数，"
+                    f"参数数量不符：组件 {display} 需要 {len(params)} 个参数，"
                     f"实际为 {len(node.args)} 个",
                     node,
                     filename,
@@ -1782,7 +2248,7 @@ class _Analyzer:
             if not defaults:
                 if len(node.args) != len(params):
                     _error(
-                        f"参数数量不符：组件 {node.name} 需要 {len(params)} 个参数，"
+                        f"参数数量不符：组件 {display} 需要 {len(params)} 个参数，"
                         f"实际为 {len(node.args)} 个",
                         node,
                         filename,
@@ -1790,7 +2256,7 @@ class _Analyzer:
             elif len(node.args) < required_count:
                 missing = params[len(node.args):required_count]
                 _error(
-                    f"缺少参数：组件 {node.name} 缺少参数「{'、'.join(missing)}」",
+                    f"缺少参数：组件 {display} 缺少参数「{'、'.join(missing)}」",
                     node,
                     filename,
                 )
@@ -1809,7 +2275,7 @@ class _Analyzer:
         if len(node.args) > len(params):
             actual = len(node.args) + len(named_args)
             _error(
-                f"参数数量不符：组件 {node.name} 需要 {len(params)} 个参数，"
+                f"参数数量不符：组件 {display} 需要 {len(params)} 个参数，"
                 f"实际为 {actual} 个",
                 node,
                 filename,
@@ -1823,13 +2289,13 @@ class _Analyzer:
         for named_arg in named_args:
             if named_arg.name not in params:
                 _error(
-                    f"未知参数：组件 {node.name} 没有参数「{named_arg.name}」",
+                    f"未知参数：组件 {display} 没有参数「{named_arg.name}」",
                     named_arg,
                     filename,
                 )
             if named_arg.name in assigned:
                 _error(
-                    f"参数重复：组件 {node.name} 的参数「{named_arg.name}」只能出现一次",
+                    f"参数重复：组件 {display} 的参数「{named_arg.name}」只能出现一次",
                     named_arg,
                     filename,
                 )
@@ -1842,7 +2308,7 @@ class _Analyzer:
         ]
         if missing:
             _error(
-                f"缺少参数：组件 {node.name} 缺少参数「{'、'.join(missing)}」",
+                f"缺少参数：组件 {display} 缺少参数「{'、'.join(missing)}」",
                 node,
                 filename,
             )
@@ -1874,7 +2340,7 @@ class _Analyzer:
             )
             if not ok:
                 _error(
-                    f"类型不符：组件 {info.name} 的参数「{param_name}」"
+                    f"类型不符：组件 {node.display_name} 的参数「{param_name}」"
                     f"必须是{expected}，实际为 {actual}",
                     arg_node,
                     filename,
@@ -1912,14 +2378,26 @@ class _Analyzer:
                 visit(info)
 
 
-def _has_component_nodes(program):
+def _has_component_nodes(program, filename=None):
     for node in iter_nodes(program):
-        if isinstance(node, (ComponentDef, ComponentUse, SlotCall, StyleBlock)):
+        if isinstance(
+            node, (ComponentDef, ComponentUse, SlotCall, StyleBlock, ComponentImport)
+        ):
             return True
-        if isinstance(node, VisualImport) and node.module.endswith(".组件"):
-            return True
-        if isinstance(node, ImportStmt) and node.module.endswith(".组件"):
-            return True
+        if isinstance(node, VisualImport):
+            if node.module.endswith(".组件"):
+                return True
+            if filename is not None and _visual_import_is_directory(
+                node.module, filename
+            ):
+                return True
+        if isinstance(node, ImportStmt):
+            if node.module.endswith(".组件"):
+                return True
+            if filename is not None and _import_stmt_is_directory(
+                node.module, filename
+            ):
+                return True
     return False
 
 
@@ -1934,7 +2412,7 @@ def reject_component_syntax(program, filename):
             )
         if isinstance(node, ComponentUse):
             _error(
-                f"仅 .网页 与 .组件 支持组件使用：{node.name}",
+                f"仅 .网页 与 .组件 支持组件使用：{node.display_name}",
                 node,
                 filename,
             )
@@ -1957,6 +2435,12 @@ def reject_component_syntax(program, filename):
                 node,
                 filename,
             )
+        if isinstance(node, ComponentImport):
+            _error(
+                f"组件引入失败：仅 .网页 与 .组件 可引入组件：{node.module}",
+                node,
+                filename,
+            )
         if isinstance(node, ImportStmt) and node.module.endswith(".组件"):
             _error(
                 f"组件引入失败：组件引入不支持别名：{node.module}",
@@ -1967,7 +2451,7 @@ def reject_component_syntax(program, filename):
 
 def prepare_web_program(program, filename):
     """`.网页` 组件预处理：校验并解析组件引入/定义/使用，移除编译期节点。"""
-    if not _has_component_nodes(program):
+    if not _has_component_nodes(program, filename):
         # 保持既有行为：无组件页面只拒绝无别名视觉引入
         for stmt in program.stmts:
             _check_web_no_component_visual(stmt, filename)
@@ -1979,10 +2463,18 @@ def prepare_web_program(program, filename):
     analyzer._check_recursion()
     filtered = []
     for stmt in program.stmts:
-        if isinstance(stmt, ComponentDef):
+        if isinstance(stmt, (ComponentDef, ComponentImport)):
             continue
-        if isinstance(stmt, VisualImport) and stmt.module.endswith(".组件"):
-            continue
+        if isinstance(stmt, VisualImport):
+            if stmt.module.endswith(".组件") or analyzer._is_directory_visual_import(
+                stmt.module, filename
+            ):
+                continue
+        if isinstance(stmt, ImportStmt):
+            if stmt.module.endswith(".组件") or analyzer._is_directory_import_stmt(
+                stmt.module, filename
+            ):
+                continue
         filtered.append(stmt)
     result = Program(filtered)
     if getattr(program, "filename", None) is not None:
@@ -2019,7 +2511,7 @@ def _check_web_no_component_visual(stmt, filename):
             _error("组件定义只能位于文件顶层", node, filename)
         if isinstance(node, ComponentUse):
             _error(
-                f"仅 .网页 与 .组件 支持组件使用：{node.name}", node, filename
+                f"仅 .网页 与 .组件 支持组件使用：{node.display_name}", node, filename
             )
 
 

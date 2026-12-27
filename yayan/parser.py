@@ -9,6 +9,7 @@ from .ast_nodes import (
     Compare,
     ComponentAttr,
     ComponentDef,
+    ComponentImport,
     ComponentUse,
     DictLit,
     ExprStmt,
@@ -380,11 +381,39 @@ class Parser:
         if mod_tok.kind != "STRING":
             self.error("期望 字符串模块名", mod_tok)
         self.advance()
-        if self.peek().kind != "为":
-            return VisualImport(mod_tok.value, t.line, t.col)
-        self.advance()
-        alias = self.expect_ident("标识符")
-        return ImportStmt(mod_tok.value, alias, t.line, t.col)
+        if self.peek().kind == "为":
+            self.advance()
+            alias = self.expect_ident("标识符")
+            return ImportStmt(mod_tok.value, alias, t.line, t.col)
+        if self.peek().kind == "IDENT" and self.peek().value == "入":
+            self.advance()
+            alias = self.expect_ident("标识符")
+            return ComponentImport(
+                mod_tok.value, alias, t.line, t.col, namespace=True
+            )
+        if self.peek().kind == "IDENT" and self.peek().value == "的":
+            self.advance()
+            sel = self.peek()
+            if sel.kind != "IDENT":
+                self.error("期望 组件名或「全部」", sel)
+            self.advance()
+            if sel.value == "全部":
+                self.expect("为", "「为」")
+                alias = self.expect_ident("标识符")
+                return ComponentImport(
+                    mod_tok.value, alias, t.line, t.col, namespace=True
+                )
+            self.expect("为", "「为」")
+            alias = self.expect_ident("标识符")
+            return ComponentImport(
+                mod_tok.value,
+                alias,
+                t.line,
+                t.col,
+                namespace=False,
+                member=sel.value,
+            )
+        return VisualImport(mod_tok.value, t.line, t.col)
 
     def parse_expr_stmt(self):
         t = self.peek()
@@ -475,7 +504,14 @@ class Parser:
 
     def parse_component_use(self):
         t = self.advance()
-        name = self.expect_ident("组件名")
+        first = self.expect_ident("组件名")
+        namespace = None
+        if self.peek().kind == "DOT":
+            self.advance()
+            namespace = first
+            name = self.expect_ident("组件名")
+        else:
+            name = first
         self.expect("LPAREN", "「(」")
         args, named_args = self.parse_component_arg_list()
         attrs = []
@@ -492,6 +528,7 @@ class Parser:
             named_args=named_args,
             slots=slots,
             attrs=attrs,
+            namespace=namespace,
         )
 
     def _looks_like_component_attr_list(self):
@@ -724,7 +761,14 @@ class Parser:
             if (
                 t.value == "用"
                 and self.peek(1).kind == "IDENT"
-                and self.peek(2).kind == "LPAREN"
+                and (
+                    self.peek(2).kind == "LPAREN"
+                    or (
+                        self.peek(2).kind == "DOT"
+                        and self.peek(3).kind == "IDENT"
+                        and self.peek(4).kind == "LPAREN"
+                    )
+                )
             ):
                 return self.parse_component_use()
             if t.value == "插槽" and self.peek(1).kind == "LPAREN":

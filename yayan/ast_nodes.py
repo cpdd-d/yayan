@@ -80,6 +80,24 @@ class VisualImport(Node):
         self.module = module
 
 
+class ComponentImport(Node):
+    """v0.27 组件别名/命名空间引入（见 docs/36）。
+
+    `引 "<路径>" 的 <组件名> 为 <别名>;`：namespace=False, member=<组件名>。
+    `引 "<路径>" 的 全部 为 <命名空间>;` 或 `引 "<路径>" 入 <命名空间>;`：
+    namespace=True, member=None。
+    """
+
+    def __init__(
+        self, module, alias, line, col, namespace=False, member=None
+    ):
+        super().__init__(line, col)
+        self.module = module
+        self.alias = alias
+        self.namespace = namespace
+        self.member = member
+
+
 class ComponentDef(Node):
     """v0.17/v0.19/v0.25 组件定义：`组件 名称(参数1: 文本="默认") { ... }`。"""
 
@@ -151,7 +169,7 @@ class ComponentAttr(Node):
 
 
 class ComponentUse(Node):
-    """v0.17–v0.26 组件使用：`用 名称(实参...) [属性...] { 插槽 }`。"""
+    """v0.17–v0.27 组件使用：`用 [命名空间.]名称(实参...) [属性...] { 插槽 }`。"""
 
     def __init__(
         self,
@@ -163,9 +181,11 @@ class ComponentUse(Node):
         slot=None,
         slots=None,
         attrs=None,
+        namespace=None,
     ):
         super().__init__(line, col)
         self.name = name
+        self.namespace = namespace
         self.args = args
         self.named_args = named_args if named_args is not None else []
         self.attrs = list(attrs) if attrs is not None else []
@@ -176,6 +196,12 @@ class ComponentUse(Node):
         else:
             self.slots = []
         self.resolved = None
+
+    @property
+    def display_name(self):
+        if self.namespace:
+            return f"{self.namespace}.{self.name}"
+        return self.name
 
     @property
     def slot(self):
