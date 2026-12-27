@@ -3,6 +3,7 @@
 v0.21 新增组件局部样式（scoped styles，见 docs/30）：`样式 { ... }` 块解析、
 CSS 子集校验、选择器作用域改写与元素作用域属性标记。
 v0.23 补全伪元素、`@keyframes` 作用域重命名与多层条件块（见 docs/32）。
+v0.24 新增插槽回退内容（见 docs/33）。
 """
 import hashlib
 import os
@@ -1082,6 +1083,35 @@ def compile_scoped_css(raw, content_line, content_col, scope_id, filename):
     ).parse()
 
 
+def _mark_slot_call_fallbacks(node, scope_id):
+    """v0.24：在组件作者插槽块中查找 `插槽(...) { 回退 }`，回退内容归属定义方作用域。"""
+    if isinstance(node, SlotCall):
+        fallback = getattr(node, "fallback", None)
+        if fallback is not None:
+            mark_scoped_elements(fallback, scope_id)
+        return
+    if isinstance(node, ComponentUse):
+        for arg in node.args:
+            _mark_slot_call_fallbacks(arg, scope_id)
+        for named_arg in node.named_args:
+            _mark_slot_call_fallbacks(named_arg.expr, scope_id)
+        for entry in node.slots:
+            _mark_slot_call_fallbacks(entry.block, scope_id)
+        return
+    if isinstance(node, StyleBlock):
+        return
+    if isinstance(node, Node):
+        for key, value in vars(node).items():
+            if key in ("resolved", "enclosing_component"):
+                continue
+            if isinstance(value, Node):
+                _mark_slot_call_fallbacks(value, scope_id)
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    if isinstance(item, Node):
+                        _mark_slot_call_fallbacks(item, scope_id)
+
+
 def mark_scoped_elements(node, scope_id):
     """给组件自有静态元素调用（`标`/`空标`）打上作用域标识；跳过插槽内容。"""
     if isinstance(node, Call):
@@ -1095,6 +1125,8 @@ def mark_scoped_elements(node, scope_id):
             mark_scoped_elements(arg, scope_id)
         for named_arg in node.named_args:
             mark_scoped_elements(named_arg.expr, scope_id)
+        for entry in node.slots:
+            _mark_slot_call_fallbacks(entry.block, scope_id)
         return
     if isinstance(node, StyleBlock):
         return
@@ -1255,14 +1287,17 @@ class _Analyzer:
         *,
         in_body=False,
         in_slot=False,
+        in_fallback=False,
         slot_state=None,
         enclosing_component=None,
         allowed_style_blocks=None,
     ):
-        """检查嵌套组件/引入、插槽位置与插槽片段禁用项。"""
+        """检查嵌套组件/引入、插槽位置与插槽片段/回退内容禁用项。"""
 
         def visit(node):
             if isinstance(node, ComponentDef):
+                if in_fallback:
+                    _error("回退内容内不允许定义组件", node, filename)
                 if in_slot:
                     _error("插槽片段内不允许定义组件", node, filename)
                 _error("组件定义只能位于文件顶层", node, filename)
@@ -1271,14 +1306,21 @@ class _Analyzer:
                     allowed_style_blocks
                     and id(node) in allowed_style_blocks
                     and not in_slot
+                    and not in_fallback
                 ):
                     return
-                if in_slot or in_body:
+                if in_slot or in_body or in_fallback:
                     _error("样式 块只能直接位于组件定义体内", node, filename)
                 _error("样式 块只能出现在组件定义体内", node, filename)
             if isinstance(node, SlotCall):
                 name = getattr(node, "name", "默认")
                 label = _slot_label(name)
+                if in_fallback:
+                    _error(
+                        f"回退内容内不允许调用 {label}（不支持插槽转发）",
+                        node,
+                        filename,
+                    )
                 if enclosing_component is None:
                     if in_slot:
                         _error(
@@ -1288,7 +1330,15 @@ class _Analyzer:
                         )
                     _error(f"{label} 只能出现在组件体内", node, filename)
                 node.enclosing_component = enclosing_component
+                fallback = getattr(node, "fallback", None)
                 if slot_state is not None:
+                    fallbacks = slot_state.setdefault("fallbacks", [])
+                    if fallback is not None and name in fallbacks:
+                        _error(
+                            f"回退内容重复：{label} 只能声明一次回退内容",
+                            node,
+                            filename,
+                        )
                     if name in slot_state["names"]:
                         if name == "默认":
                             _error(
@@ -1302,6 +1352,19 @@ class _Analyzer:
                             filename,
                         )
                     slot_state["names"].append(name)
+                    if fallback is not None:
+                        fallbacks.append(name)
+                if fallback is not None:
+                    self._walk_structure(
+                        fallback,
+                        filename,
+                        mode,
+                        in_body=False,
+                        in_slot=False,
+                        in_fallback=True,
+                        slot_state=slot_state,
+                        enclosing_component=enclosing_component,
+                    )
                 return
             if isinstance(node, VisualImport):
                 spec = node.module
@@ -1324,8 +1387,11 @@ class _Analyzer:
                     _error(
                         self._alias_import_message(module, False), node, filename
                     )
-            if isinstance(node, Return) and in_slot:
-                _error("插槽片段内不允许使用 返", node, filename)
+            if isinstance(node, Return):
+                if in_fallback:
+                    _error("回退内容内不允许使用 返", node, filename)
+                if in_slot:
+                    _error("插槽片段内不允许使用 返", node, filename)
             if isinstance(node, ComponentUse):
                 for arg in node.args:
                     visit(arg)
@@ -1338,6 +1404,7 @@ class _Analyzer:
                         mode,
                         in_body=False,
                         in_slot=True,
+                        in_fallback=in_fallback,
                         slot_state=(
                             slot_state if enclosing_component is not None else None
                         ),
@@ -1374,7 +1441,7 @@ class _Analyzer:
                 seen_def = True
                 local_defs.append(stmt)
                 style_blocks = self._direct_style_blocks(stmt, path)
-                slot_state = {"names": []}
+                slot_state = {"names": [], "fallbacks": []}
                 self._walk_structure(
                     stmt.body,
                     path,
@@ -1444,7 +1511,7 @@ class _Analyzer:
                 seen_names.add(stmt.name)
                 local_defs.append(stmt)
                 style_blocks = self._direct_style_blocks(stmt, path)
-                slot_state = {"names": []}
+                slot_state = {"names": [], "fallbacks": []}
                 self._walk_structure(
                     stmt.body,
                     path,

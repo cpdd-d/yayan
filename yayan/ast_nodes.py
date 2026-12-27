@@ -114,13 +114,18 @@ class NamedArg(Node):
 
 
 class SlotCall(Node):
-    """v0.18–v0.20 插槽渲染位置：`插槽()` / `插槽("名称")`（组件体内，含转发块）。"""
+    """v0.18–v0.20 插槽渲染位置：`插槽()` / `插槽("名称")`（组件体内，含转发块）。
 
-    def __init__(self, line, col, name="默认"):
+    v0.24：可选回退块 `插槽(...) { ... }`，调用方未提供该插槽时在定义方作用域渲染。
+    """
+
+    def __init__(self, line, col, name="默认", fallback=None):
         super().__init__(line, col)
         self.name = name
         # v0.20：静态检查阶段记录最近的 enclosing ComponentDef（页面作者片段保持 None）。
         self.enclosing_component = None
+        # v0.24：回退内容块（Block 或 None）。
+        self.fallback = fallback
 
 
 class SlotEntry(Node):

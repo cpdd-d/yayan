@@ -558,7 +558,10 @@ class Parser:
                 self.advance()
                 if self.peek().kind == "RPAREN":
                     self.advance()
-                    return SlotCall(t.line, t.col)
+                    node = SlotCall(t.line, t.col)
+                    if self.peek().kind == "LBRACE":
+                        node.fallback = self.parse_block()
+                    return node
                 arg = self.peek()
                 if arg.kind != "STRING":
                     self.error(
@@ -574,7 +577,10 @@ class Parser:
                 value = arg.value
                 if not value.isidentifier() or value in KEYWORDS:
                     self.error(f"插槽名必须是标识符：「{value}」", arg)
-                return SlotCall(t.line, t.col, value)
+                node = SlotCall(t.line, t.col, value)
+                if self.peek().kind == "LBRACE":
+                    node.fallback = self.parse_block()
+                return node
             self.advance()
             return Name(t.value, t.line, t.col)
         if kind == "LPAREN":

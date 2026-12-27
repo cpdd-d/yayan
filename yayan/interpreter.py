@@ -156,6 +156,7 @@ class Interpreter:
         self._component_depth = 0
         self._slot_frames = []
         self._in_slot_code = False
+        self._in_fallback_code = False
         self.scoped_styles = []
         self._js_runtime = None
         self._program_uses_ts = False
@@ -817,7 +818,9 @@ class Interpreter:
             entry.name: (entry.block, scope) for entry in node.slots
         }
         previous_in_slot = self._in_slot_code
+        previous_in_fallback = self._in_fallback_code
         self._in_slot_code = False
+        self._in_fallback_code = False
         self.frames.append(info.name)
         self._component_depth += 1
         self._slot_frames.append((info, slot_provider))
@@ -847,6 +850,7 @@ class Interpreter:
             self._component_depth -= 1
             self.frames.pop()
             self._in_slot_code = previous_in_slot
+            self._in_fallback_code = previous_in_fallback
         if last_value is no_value:
             return ""
         return last_value
@@ -861,6 +865,10 @@ class Interpreter:
         name = getattr(node, "name", "默认")
         label = _slot_label(name)
         owner = getattr(node, "enclosing_component", None)
+        if self._in_fallback_code:
+            self.runtime(
+                f"回退内容内不允许调用 {label}（不支持插槽转发）", node
+            )
         if owner is None:
             if self._in_slot_code:
                 self.runtime(
@@ -875,6 +883,9 @@ class Interpreter:
         if provider is None:
             self.runtime(f"{label} 只能出现在组件体内", node)
         if not provider or name not in provider:
+            fallback = getattr(node, "fallback", None)
+            if fallback is not None:
+                return self.render_fallback(fallback, scope)
             return HtmlFragment("")
         slot_node, caller_scope = provider[name]
         return self.render_slot(slot_node, caller_scope)
@@ -890,7 +901,23 @@ class Interpreter:
         finally:
             self._in_slot_code = previous_in_slot
 
-    def _execute_slot_stmts(self, stmts, scope, parts):
+    def render_fallback(self, fallback_node, definer_scope):
+        previous_in_slot = self._in_slot_code
+        previous_in_fallback = self._in_fallback_code
+        self._in_slot_code = False
+        self._in_fallback_code = True
+        try:
+            parts = []
+            scope = Scope(parent=definer_scope)
+            self._execute_slot_stmts(
+                fallback_node.stmts, scope, parts, fallback=True
+            )
+            return HtmlFragment("".join(parts))
+        finally:
+            self._in_slot_code = previous_in_slot
+            self._in_fallback_code = previous_in_fallback
+
+    def _execute_slot_stmts(self, stmts, scope, parts, fallback=False):
         for stmt in stmts:
             if isinstance(stmt, ExprStmt):
                 value = self.eval(stmt.expr, scope)
@@ -903,6 +930,11 @@ class Interpreter:
                 elif isinstance(value, str):
                     parts.append(str(value))
                 else:
+                    if fallback:
+                        self.runtime(
+                            f"类型不符：回退内容必须是字符串，实际为 {self.type_name(value)}",
+                            stmt.expr,
+                        )
                     self.runtime(
                         f"类型不符：插槽片段的内容必须是字符串，实际为 {self.type_name(value)}",
                         stmt.expr,
@@ -913,11 +945,17 @@ class Interpreter:
                     self.runtime("条件必须为布尔值", stmt.cond)
                 if cond:
                     self._execute_slot_stmts(
-                        stmt.then_block.stmts, Scope(parent=scope), parts
+                        stmt.then_block.stmts,
+                        Scope(parent=scope),
+                        parts,
+                        fallback=fallback,
                     )
                 elif stmt.else_block is not None:
                     self._execute_slot_stmts(
-                        stmt.else_block.stmts, Scope(parent=scope), parts
+                        stmt.else_block.stmts,
+                        Scope(parent=scope),
+                        parts,
+                        fallback=fallback,
                     )
             elif isinstance(stmt, While):
                 while True:
@@ -927,7 +965,10 @@ class Interpreter:
                     if not cond:
                         break
                     self._execute_slot_stmts(
-                        stmt.body.stmts, Scope(parent=scope), parts
+                        stmt.body.stmts,
+                        Scope(parent=scope),
+                        parts,
+                        fallback=fallback,
                     )
             elif isinstance(stmt, For):
                 iterable = self.eval(stmt.iterable, scope)
@@ -941,7 +982,10 @@ class Interpreter:
                     iter_scope = Scope(parent=scope)
                     iter_scope.values[stmt.var] = Cell(item)
                     self._execute_slot_stmts(
-                        stmt.body.stmts, iter_scope, parts
+                        stmt.body.stmts,
+                        iter_scope,
+                        parts,
+                        fallback=fallback,
                     )
             elif isinstance(stmt, VarDecl):
                 value = self.eval(stmt.value, scope)
@@ -956,8 +1000,12 @@ class Interpreter:
                 )
                 self.bind_value(scope, stmt.name, fn, None, stmt)
             elif isinstance(stmt, Return):
+                if fallback:
+                    self.runtime("回退内容内不允许使用 返", stmt)
                 self.runtime("插槽片段内不允许使用 返", stmt)
             elif isinstance(stmt, ComponentDef):
+                if fallback:
+                    self.runtime("回退内容内不允许定义组件", stmt)
                 self.runtime(
                     f"内部错误：未展开的组件定义：{stmt.name}", stmt
                 )
