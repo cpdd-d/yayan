@@ -933,8 +933,8 @@ class ScopedStyleErrorTests(YayanCliMixin, unittest.TestCase):
             ("> .a { }", "样式语法错误：选择器不能以组合符开头"),
             (".a > > .b { }", "样式语法错误：组合符不能连续出现"),
             (".a, { }", "样式语法错误：选择器列表中存在空选择器"),
-            (".a::before { }", "样式语法错误：不支持伪元素「::before」"),
-            (".a::after { }", "样式语法错误：不支持伪元素「::after」"),
+            (".a::unknown { }", "样式语法错误：不支持的伪元素「::unknown」"),
+            (".a::before .b { }", "样式语法错误：伪元素只能位于最右侧复合选择器"),
             (".a[] { }", "样式语法错误：属性选择器不能为空"),
             (".a[href { }", "样式语法错误：选择器括号未闭合"),
             (".a @ .b { }", "样式语法错误：非法选择器字符：「@」"),
@@ -974,20 +974,20 @@ class ScopedStyleErrorTests(YayanCliMixin, unittest.TestCase):
     def test_unsupported_at_rules_and_nesting(self):
         cases = [
             (
-                "@keyframes 淡入 { from { opacity: 0; } }",
-                "样式语法错误：不支持的 at-rule：@keyframes",
+                "@font-face { font-family: x; }",
+                "样式语法错误：不支持的 at-rule：@font-face",
+            ),
+            (
+                "@layer 基础 { .a { color: red; } }",
+                "样式语法错误：不支持的 at-rule：@layer",
             ),
             (
                 '@import "x.css";',
                 "样式语法错误：不支持的 at-rule：@import",
             ),
             (
-                "@media (max-width: 600px) { @supports (display: grid) { .a { color: red; } } }",
-                "样式语法错误：@media 内只能包含普通规则",
-            ),
-            (
-                "@supports (display: grid) { @media (max-width: 600px) { .a { color: red; } } }",
-                "样式语法错误：@supports 内只能包含普通规则",
+                '@media (max-width: 600px) { @import "x.css"; }',
+                "样式语法错误：不支持的 at-rule：@import",
             ),
             (
                 "@media { .a { color: red; } }",
@@ -1036,7 +1036,7 @@ class ScopedStyleErrorTests(YayanCliMixin, unittest.TestCase):
             "页.网页",
             program(
                 "组件 未用() {",
-                "    样式 { .a::before { } }",
+                '    样式 { @import "x.css"; }',
                 "    标(\"div\", \"x\")",
                 "}",
                 '成页("t", 标("div", "页面"))',
@@ -1045,7 +1045,7 @@ class ScopedStyleErrorTests(YayanCliMixin, unittest.TestCase):
         self.require_impl()
         res = run_yayan("check", str(page))
         self.assert_error(
-            res, "语法", "样式语法错误：不支持伪元素「::before」", ":2:"
+            res, "语法", "样式语法错误：不支持的 at-rule：@import", ":2:"
         )
 
 
@@ -1153,13 +1153,13 @@ class ConsistencyAndRegressionTests(YayanCliMixin, unittest.TestCase):
     def test_version_and_six_suffixes_unchanged(self):
         self.require_impl()
         ver = self.run_cli("version")
-        self.assert_ok(ver, "雅言 v0.22.0\n")
+        self.assert_ok(ver, "雅言 v0.23.0\n")
         bad = self.write_source("x.html", program('言(1)'))
         res = run_yayan("check", str(bad))
         self.assert_error(
             res,
             "后缀",
-            "v0.22 支持 .雅言、.网页、.视觉、.数据、.脚本、.组件",
+            "v0.23 支持 .雅言、.网页、.视觉、.数据、.脚本、.组件",
         )
 
 

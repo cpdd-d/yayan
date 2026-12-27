@@ -2,9 +2,11 @@
 
 v0.21 新增组件局部样式（scoped styles，见 docs/30）：`样式 { ... }` 块解析、
 CSS 子集校验、选择器作用域改写与元素作用域属性标记。
+v0.23 补全伪元素、`@keyframes` 作用域重命名与多层条件块（见 docs/32）。
 """
 import hashlib
 import os
+import re
 
 from .ast_nodes import (
     Call,
@@ -46,6 +48,144 @@ def _error_at(message, line, col, filename):
 # ---------- v0.21 组件局部样式（scoped styles） ----------
 
 _SCOPE_ATTR = "data-yy-scope"
+
+_SUPPORTED_PSEUDO_ELEMENTS = frozenset(
+    {
+        "before",
+        "after",
+        "first-line",
+        "first-letter",
+        "selection",
+        "placeholder",
+        "marker",
+        "backdrop",
+        "file-selector-button",
+        "target-text",
+        "spelling-error",
+        "grammar-error",
+        "cue",
+        "cue-region",
+        "part",
+        "slotted",
+        "highlight",
+    }
+)
+_PSEUDO_ELEMENTS_REQUIRE_ARGS = frozenset({"part", "slotted", "highlight"})
+
+_ANIMATION_TIME_RE = re.compile(
+    r"^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:ms|s)$", re.IGNORECASE
+)
+_ANIMATION_NUMBER_RE = re.compile(r"^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)$")
+_ANIMATION_TIMING_KEYWORDS = frozenset(
+    {"ease", "ease-in", "ease-out", "ease-in-out", "linear", "step-start", "step-end"}
+)
+_ANIMATION_TIMING_FUNCTIONS = frozenset({"cubic-bezier", "steps", "linear"})
+_ANIMATION_KEYWORDS = _ANIMATION_TIMING_KEYWORDS | frozenset(
+    {
+        "infinite",
+        "normal",
+        "reverse",
+        "alternate",
+        "alternate-reverse",
+        "none",
+        "forwards",
+        "backwards",
+        "both",
+        "running",
+        "paused",
+    }
+)
+
+
+def _is_css_ident(text):
+    if not text:
+        return False
+    first = text[0]
+    if not (first.isalpha() or first in "_-"):
+        return False
+    return all(ch.isalnum() or ch in "_-" for ch in text[1:])
+
+
+def _split_top_level_commas(text):
+    parts = []
+    start = 0
+    depth = 0
+    quote = None
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            i += 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth > 0:
+                depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(text[start:i])
+            start = i + 1
+        i += 1
+    parts.append(text[start:])
+    return parts
+
+
+def _split_animation_tokens(text):
+    tokens = []
+    current = []
+    depth = 0
+    quote = None
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            current.append(ch)
+            if ch == "\\" and i + 1 < n:
+                current.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            current.append(ch)
+            i += 1
+            continue
+        if ch == "(":
+            depth += 1
+            current.append(ch)
+            i += 1
+            continue
+        if ch == ")":
+            if depth > 0:
+                depth -= 1
+            current.append(ch)
+            i += 1
+            continue
+        if ch in " \t\r\n\f" and depth == 0:
+            if current:
+                tokens.append("".join(current))
+                current = []
+            i += 1
+            continue
+        current.append(ch)
+        i += 1
+    if current:
+        tokens.append("".join(current))
+    return tokens
 
 
 def scope_id_for(name):
@@ -213,7 +353,10 @@ class _SelectorParser:
             self.error("选择器列表中存在空选择器", self.pos)
         if self.text[self.pos] in ">+~":
             self.error("选择器不能以组合符开头", self.pos)
-        compounds = [self.parse_compound()]
+        base, pseudo, pseudo_pos = self.parse_compound()
+        compounds = [base]
+        pseudos = [pseudo]
+        pseudo_positions = [pseudo_pos]
         combinators = []
         while True:
             ws_start = self.pos
@@ -223,6 +366,10 @@ class _SelectorParser:
                 break
             ch = self.text[self.pos]
             if ch in ">+~":
+                if pseudos[-1] is not None:
+                    self.error(
+                        "伪元素只能位于最右侧复合选择器", pseudo_positions[-1]
+                    )
                 comb_pos = self.pos
                 self.pos += 1
                 self.skip_ws()
@@ -231,10 +378,20 @@ class _SelectorParser:
                 if self.text[self.pos] in ">+~":
                     self.error("组合符不能连续出现", self.pos)
                 combinators.append(ch)
-                compounds.append(self.parse_compound())
+                base, pseudo, pseudo_pos = self.parse_compound()
+                compounds.append(base)
+                pseudos.append(pseudo)
+                pseudo_positions.append(pseudo_pos)
             elif had_ws:
+                if pseudos[-1] is not None:
+                    self.error(
+                        "伪元素只能位于最右侧复合选择器", pseudo_positions[-1]
+                    )
                 combinators.append(" ")
-                compounds.append(self.parse_compound())
+                base, pseudo, pseudo_pos = self.parse_compound()
+                compounds.append(base)
+                pseudos.append(pseudo)
+                pseudo_positions.append(pseudo_pos)
             else:
                 self.error(f"非法选择器字符：「{ch}」", self.pos)
         out = compounds[0]
@@ -243,16 +400,21 @@ class _SelectorParser:
                 out += " " + comp
             else:
                 out += " " + comb + " " + comp
-        return out + f'[{_SCOPE_ATTR}="{self.scope_id}"]'
+        subject_pseudo = pseudos[-1] or ""
+        return out + f'[{_SCOPE_ATTR}="{self.scope_id}"]' + subject_pseudo
 
     def parse_compound(self):
         start = self.pos
         pieces = []
+        pseudo = None
+        pseudo_pos = None
         first = True
         while self.pos < self.n:
             ch = self.text[self.pos]
             if ch in " \t\r\n\f,>+~":
                 break
+            if pseudo is not None:
+                self.error("伪元素必须位于复合选择器末尾", self.pos)
             if ch == ".":
                 self.pos += 1
                 pieces.append("." + self.parse_ident())
@@ -262,6 +424,9 @@ class _SelectorParser:
             elif ch == "[":
                 pieces.append(self.parse_attr())
             elif ch == ":":
+                if self.pos + 1 < self.n and self.text[self.pos + 1] == ":":
+                    pseudo, pseudo_pos = self.parse_pseudo_element()
+                    continue
                 pieces.append(self.parse_pseudo())
             elif ch == "*":
                 if not first:
@@ -275,13 +440,13 @@ class _SelectorParser:
                     self.error("非法选择器：类型选择器必须位于复合选择器开头", self.pos)
                 pieces.append(self.parse_ident())
             first = False
-        if not pieces:
+        if not pieces and pseudo is None:
             if self.pos >= self.n or self.text[self.pos] == ",":
                 self.error("选择器列表中存在空选择器", start)
             if self.text[self.pos] in ">+~":
                 self.error("选择器不能以组合符开头", start)
             self.error(f"非法选择器字符：「{self.text[self.pos]}」", start)
-        return "".join(pieces)
+        return "".join(pieces), pseudo, pseudo_pos
 
     def parse_attr(self):
         start = self.pos
@@ -315,7 +480,7 @@ class _SelectorParser:
             i += 1
         self.error("属性选择器未闭合", start)
 
-    def _find_matching_paren(self, start):
+    def _find_matching_paren(self, start, unclosed_message="伪类括号未闭合"):
         depth = 0
         quote = None
         i = start
@@ -340,7 +505,7 @@ class _SelectorParser:
                 if depth == 0:
                     return i
             i += 1
-        self.error("伪类括号未闭合", start)
+        self.error(unclosed_message, start)
 
     def _has_double_colon(self, start, end):
         quote = None
@@ -364,15 +529,38 @@ class _SelectorParser:
             i += 1
         return None
 
-    def parse_pseudo(self):
+    def parse_pseudo_element(self):
         colon = self.pos
-        if self.pos + 1 < self.n and self.text[self.pos + 1] == ":":
-            self.pos += 2
-            name_start = self.pos
-            while self.pos < self.n and self._is_ident_char(self.text[self.pos]):
-                self.pos += 1
-            name = self.text[name_start:self.pos]
-            self.error(f"不支持伪元素「::{name}」", colon)
+        self.pos += 2
+        if self.pos >= self.n or not self._is_ident_start(self.text[self.pos]):
+            if self.pos >= self.n or self.text[self.pos] in " \t\r\n\f,>+~":
+                self.error("非法选择器：伪元素缺少名称", colon)
+            ch = self.text[self.pos]
+            if ch.isdigit():
+                self.error("非法选择器：标识符不能以数字开头", self.pos)
+            self.error(f"非法选择器字符：「{ch}」", self.pos)
+        name_start = self.pos
+        while self.pos < self.n and self._is_ident_char(self.text[self.pos]):
+            self.pos += 1
+        name = self.text[name_start:self.pos]
+        if name not in _SUPPORTED_PSEUDO_ELEMENTS:
+            self.error(f"不支持的伪元素「::{name}」", colon)
+        args = ""
+        if self.pos < self.n and self.text[self.pos] == "(":
+            arg_start = self.pos
+            end = self._find_matching_paren(
+                self.pos, f"伪元素「::{name}」括号未闭合"
+            )
+            inner = self.text[arg_start + 1:end]
+            if not inner.strip():
+                self.error(f"伪元素「::{name}」参数不能为空", arg_start)
+            args = "(" + _normalize_css_ws(inner) + ")"
+            self.pos = end + 1
+        elif name in _PSEUDO_ELEMENTS_REQUIRE_ARGS:
+            self.error(f"伪元素「::{name}」缺少参数", colon)
+        return "::" + name + args, colon
+
+    def parse_pseudo(self):
         self.pos += 1
         name = self.parse_ident()
         piece = ":" + name
@@ -381,12 +569,7 @@ class _SelectorParser:
             end = self._find_matching_paren(self.pos)
             double = self._has_double_colon(arg_start + 1, end)
             if double is not None:
-                self.pos = double + 2
-                name_start = self.pos
-                while self.pos < self.n and self._is_ident_char(self.text[self.pos]):
-                    self.pos += 1
-                inner_name = self.text[name_start:self.pos]
-                self.error(f"不支持伪元素「::{inner_name}」", double)
+                self.error("伪元素不能出现在伪类参数内", double)
             inner = self.text[arg_start + 1:end]
             piece += "(" + _normalize_css_ws(inner) + ")"
             self.pos = end + 1
@@ -402,6 +585,7 @@ class _CssParser:
         self.filename = filename
         self.pos = 0
         self.n = len(code)
+        self.keyframe_names = {}
 
     def error(self, message, idx):
         if idx < 0:
@@ -416,7 +600,7 @@ class _CssParser:
             self.pos += 1
 
     def parse(self):
-        rules = []
+        nodes = []
         while True:
             self._skip_ws()
             if self.pos >= self.n:
@@ -425,10 +609,10 @@ class _CssParser:
             if ch == "}":
                 self.error("多余的「}」", self.pos)
             if ch == "@":
-                rules.append(self.parse_at_rule())
+                nodes.append(self.parse_at_rule())
             else:
-                rules.append(self.parse_rule())
-        return "".join(rules)
+                nodes.append(self.parse_rule())
+        return "".join(self._render_node(node) for node in nodes)
 
     def parse_at_rule(self):
         start = self.pos
@@ -441,6 +625,8 @@ class _CssParser:
         name = self.code[name_start:self.pos]
         if not name:
             self.error("无效的 at-rule", start)
+        if name == "keyframes":
+            return self.parse_keyframes(start)
         if name not in ("media", "supports"):
             self.error(f"不支持的 at-rule：@{name}", start)
         self._skip_ws()
@@ -491,7 +677,7 @@ class _CssParser:
         if not prelude:
             self.error(f"@{name} 缺少条件", start)
         self.pos = brace + 1
-        inner = []
+        children = []
         while True:
             self._skip_ws()
             if self.pos >= self.n:
@@ -500,13 +686,117 @@ class _CssParser:
                 self.pos += 1
                 break
             if self.code[self.pos] == "@":
-                self.error(f"@{name} 内只能包含普通规则", self.pos)
-            inner.append(self.parse_rule())
-        body = "".join(inner)
-        indented = ""
-        if body:
-            indented = "".join("  " + line + "\n" for line in body.splitlines())
-        return f"@{name} {prelude} {{\n{indented}}}\n"
+                children.append(self.parse_at_rule())
+            else:
+                children.append(self.parse_rule())
+        return ("conditional", name, prelude, children)
+
+    def parse_keyframes(self, start):
+        self._skip_ws()
+        name_start = self.pos
+        if self.pos >= self.n or self.code[self.pos] in "{;}":
+            self.error("@keyframes 缺少名称", self.pos if self.pos < self.n else start)
+        ch = self.code[self.pos]
+        if not (ch.isalpha() or ch in "_-"):
+            if ch.isdigit():
+                self.error("@keyframes 名称不能以数字开头", self.pos)
+            self.error("@keyframes 名称无效", self.pos)
+        while self.pos < self.n and (
+            self.code[self.pos].isalnum() or self.code[self.pos] in "_-"
+        ):
+            self.pos += 1
+        name = self.code[name_start:self.pos]
+        if name.lower() == "none":
+            self.error("@keyframes 名称无效：none", name_start)
+        self._skip_ws()
+        if self.pos >= self.n or self.code[self.pos] != "{":
+            self.error(
+                "@keyframes 缺少「{」", self.pos if self.pos < self.n else start
+            )
+        if name in self.keyframe_names:
+            self.error(f"@keyframes 重名：{name}", name_start)
+        renamed = f"yy-{self.scope_id}-{name}"
+        self.keyframe_names[name] = renamed
+        brace = self.pos
+        self.pos += 1
+        steps = []
+        while True:
+            self._skip_ws()
+            if self.pos >= self.n:
+                self.error("@keyframes 缺少「}」", brace)
+            if self.code[self.pos] == "}":
+                self.pos += 1
+                break
+            if self.code[self.pos] == "@":
+                self.error("@keyframes 内不允许嵌套 at-rule", self.pos)
+            step_start = self.pos
+            quote = None
+            i = self.pos
+            brace_pos = -1
+            while i < self.n:
+                c = self.code[i]
+                if quote is not None:
+                    if c == "\\":
+                        i += 2
+                        continue
+                    if c == quote:
+                        quote = None
+                    i += 1
+                    continue
+                if c in ('"', "'"):
+                    quote = c
+                    i += 1
+                    continue
+                if c == "{":
+                    brace_pos = i
+                    break
+                if c == "}":
+                    self.error("@keyframes 关键帧选择器缺少「{」", step_start)
+                i += 1
+            if quote is not None:
+                self.error("@keyframes 关键帧选择器字符串未闭合", step_start)
+            if brace_pos < 0:
+                self.error("@keyframes 关键帧选择器缺少「{」", step_start)
+            selector = self.parse_keyframe_selector(
+                self.code[step_start:brace_pos], step_start
+            )
+            self.pos = brace_pos + 1
+            decls = self.parse_declarations(brace_pos)
+            steps.append((selector, decls))
+        return ("keyframes", renamed, steps)
+
+    def parse_keyframe_selector(self, raw, base):
+        if not raw.strip():
+            self.error("@keyframes 关键帧选择器不能为空", base)
+        tokens = []
+        start = 0
+        for index, ch in enumerate(raw + ","):
+            if ch != ",":
+                continue
+            segment = raw[start:index]
+            seg_start = start
+            start = index + 1
+            stripped = segment.strip()
+            if not stripped:
+                lead = len(segment) - len(segment.lstrip())
+                self.error(
+                    "@keyframes 关键帧选择器不能为空", base + seg_start + lead
+                )
+            offset = base + seg_start + len(segment) - len(segment.lstrip())
+            if stripped.lower() not in ("from", "to"):
+                if not re.fullmatch(
+                    r"(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)%", stripped
+                ):
+                    self.error(
+                        f"@keyframes 关键帧选择器无效：{stripped}", offset
+                    )
+                pct = float(stripped[:-1])
+                if pct < 0 or pct > 100:
+                    self.error(
+                        f"@keyframes 关键帧选择器无效：{stripped}", offset
+                    )
+            tokens.append(stripped)
+        return ", ".join(tokens)
 
     def parse_rule(self):
         sel_start = self.pos
@@ -570,11 +860,7 @@ class _CssParser:
         ).parse()
         self.pos = brace + 1
         decls = self.parse_declarations(brace)
-        lines = [f"{selector} {{"]
-        for prop, value in decls:
-            lines.append(f"  {prop}: {value};")
-        lines.append("}")
-        return "\n".join(lines) + "\n"
+        return ("rule", selector, decls)
 
     def parse_declarations(self, open_pos):
         decls = []
@@ -587,6 +873,9 @@ class _CssParser:
                 break
             if self.code[self.pos] == ";":
                 self.error("多余的「;」", self.pos)
+            first_ch = self.code[self.pos]
+            if first_ch in ".#&[]>+~*" or first_ch == "@":
+                self.error("不支持 CSS 嵌套规则", self.pos)
             prop_start = self.pos
             while self.pos < self.n and self.code[self.pos] not in ":;{} \t\r\n\f":
                 self.pos += 1
@@ -598,6 +887,8 @@ class _CssParser:
             self._skip_ws()
             if self.pos >= self.n:
                 self.error("期望「}」", open_pos)
+            if self.code[self.pos] == "{":
+                self.error("不支持 CSS 嵌套规则", prop_start)
             if self.code[self.pos] != ":":
                 self.error("声明格式错误：期望「:」", self.pos)
             self.pos += 1
@@ -645,12 +936,142 @@ class _CssParser:
             value = _normalize_css_ws(self.code[val_start:i])
             if not value:
                 self.error("声明值不能为空", val_start)
-            decls.append((prop, value))
+            decls.append((prop, value, val_start))
             self.pos = i
             if self.code[self.pos] == ";":
                 self.pos += 1
                 continue
         return decls
+
+    def _render_node(self, node):
+        kind = node[0]
+        if kind == "rule":
+            _, selector, decls = node
+            lines = [f"{selector} {{"]
+            lines.extend(self._render_decl_lines(decls))
+            lines.append("}")
+            return "\n".join(lines) + "\n"
+        if kind == "conditional":
+            _, name, prelude, children = node
+            body = "".join(self._render_node(child) for child in children)
+            indented = ""
+            if body:
+                indented = "".join(
+                    "  " + line + "\n" for line in body.splitlines()
+                )
+            return f"@{name} {prelude} {{\n{indented}}}\n"
+        _, renamed, steps = node
+        body_parts = []
+        for selector, decls in steps:
+            lines = [f"{selector} {{"]
+            lines.extend(self._render_decl_lines(decls))
+            lines.append("}")
+            body_parts.append("\n".join(lines) + "\n")
+        body = "".join(body_parts)
+        indented = ""
+        if body:
+            indented = "".join("  " + line + "\n" for line in body.splitlines())
+        return f"@keyframes {renamed} {{\n{indented}}}\n"
+
+    def _render_decl_lines(self, decls):
+        lines = []
+        for prop, value, val_start in decls:
+            lower = prop.lower()
+            if lower == "animation":
+                value = self._rewrite_animation_shorthand(value, val_start)
+            elif lower == "animation-name":
+                value = self._rewrite_animation_name(value, val_start)
+            lines.append(f"  {prop}: {value};")
+        return lines
+
+    @staticmethod
+    def _split_important(value):
+        match = re.search(r"(\s*!\s*important)\s*$", value, re.IGNORECASE)
+        if not match:
+            return value, ""
+        core = value[: match.start()].rstrip()
+        return core, match.group(1)
+
+    def _rewrite_animation_name(self, value, val_start):
+        core, important = self._split_important(value)
+        if not core:
+            self.error(f"无法识别的动画引用：{value}", val_start)
+        parts = _split_top_level_commas(core)
+        out = []
+        changed = False
+        for part in parts:
+            item = part.strip()
+            if not item:
+                self.error(f"无法识别的动画引用：{core}", val_start)
+            if item.lower() == "none":
+                out.append(item)
+                continue
+            if not _is_css_ident(item):
+                self.error(f"无法识别的动画引用：{item}", val_start)
+            new_item = self.keyframe_names.get(item)
+            if new_item is not None:
+                changed = True
+                out.append(new_item)
+            else:
+                out.append(item)
+        if not changed:
+            return value
+        return ", ".join(out) + important
+
+    def _rewrite_animation_shorthand(self, value, val_start):
+        core, important = self._split_important(value)
+        if not core:
+            self.error(f"无法识别的动画引用：{value}", val_start)
+        items = _split_top_level_commas(core)
+        rendered_items = []
+        changed = False
+        for raw_item in items:
+            item = raw_item.strip()
+            if not item:
+                self.error(f"无法识别的动画引用：{core}", val_start)
+            tokens = _split_animation_tokens(item)
+            if not tokens:
+                self.error(f"无法识别的动画引用：{item}", val_start)
+            new_tokens = []
+            name_count = 0
+            for token in tokens:
+                if token in self.keyframe_names:
+                    name_count += 1
+                    if name_count > 1:
+                        self.error(f"无法识别的动画引用：{item}", val_start)
+                    new_tokens.append(self.keyframe_names[token])
+                    changed = True
+                    continue
+                low = token.lower()
+                if low in _ANIMATION_KEYWORDS:
+                    new_tokens.append(token)
+                    continue
+                if "(" in token:
+                    if not token.endswith(")"):
+                        self.error(f"无法识别的动画引用：{token}", val_start)
+                    func_name = token[: token.index("(")].lower()
+                    if func_name not in _ANIMATION_TIMING_FUNCTIONS:
+                        self.error(f"无法识别的动画引用：{token}", val_start)
+                    new_tokens.append(token)
+                    continue
+                if _ANIMATION_TIME_RE.match(token) or _ANIMATION_NUMBER_RE.match(
+                    token
+                ):
+                    new_tokens.append(token)
+                    continue
+                if _is_css_ident(token):
+                    name_count += 1
+                    if name_count > 1:
+                        self.error(f"无法识别的动画引用：{item}", val_start)
+                    new_tokens.append(token)
+                    continue
+                self.error(f"无法识别的动画引用：{token}", val_start)
+            if name_count > 1:
+                self.error(f"无法识别的动画引用：{item}", val_start)
+            rendered_items.append(" ".join(new_tokens))
+        if not changed:
+            return value
+        return ", ".join(rendered_items) + important
 
 
 def compile_scoped_css(raw, content_line, content_col, scope_id, filename):
