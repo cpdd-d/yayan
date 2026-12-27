@@ -828,9 +828,9 @@ class DataWriteTableTests(_DataMixin, unittest.TestCase):
 
     def test_write_table_arity_and_type_errors(self):
         cases = [
-            ("写表()", "参数数量不符：写表 需要 2 个参数，实际为 0 个"),
-            ('写表("a.csv")', "参数数量不符：写表 需要 2 个参数，实际为 1 个"),
-            ('写表("a.csv", [["a"]], 1)', "参数数量不符：写表 需要 2 个参数，实际为 3 个"),
+            ("写表()", "参数数量不符：写表 需要 2 或 3 个参数，实际为 0 个"),
+            ('写表("a.csv")', "参数数量不符：写表 需要 2 或 3 个参数，实际为 1 个"),
+            ('写表("a.csv", [["a"]], 1)', "写表失败：仅 .xlsx 支持样式：a.csv"),
             ('写表(1, [["a"]])', "类型不符：写表 的路径必须是字符串"),
         ]
         for source, message in cases:

@@ -1,10 +1,13 @@
-"""v0.16 `.数据` 最小 `.xlsx` 读写（仅标准库，见 docs/25）。"""
+"""v0.16 `.数据` 最小 `.xlsx` 读写；v0.22 增加单元格样式与日期/数值写出（见 docs/25、docs/31）。"""
 import io
 import posixpath
 import re
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
+from datetime import date
+
+from .values import YayanDict
 
 MAX_TOTAL_UNCOMPRESSED = 32 * 1024 * 1024
 MAX_PART_UNCOMPRESSED = 8 * 1024 * 1024
@@ -13,6 +16,52 @@ FIXED_DOC_TIME = "2000-01-01T00:00:00Z"
 
 _XML_DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
 _REF_RE = re.compile(r"^([A-Za-z]+)([1-9][0-9]*)?$")
+_NUMBER_RE = re.compile(r"^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$")
+_DATE_RE = re.compile(r"^([0-9]{4})-([0-9]{2})-([0-9]{2})$")
+_DATETIME_RE = re.compile(
+    r"^([0-9]{4})-([0-9]{2})-([0-9]{2}) ([0-9]{2}):([0-9]{2}):([0-9]{2})$"
+)
+_REGION_RE = re.compile(
+    r"^([A-Za-z]+)([1-9][0-9]*)(?::([A-Za-z]+)([1-9][0-9]*))?$"
+)
+_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+_EXCEL_EPOCH = date(1899, 12, 30)
+_MIN_DATE = date(1900, 3, 1)
+_MAX_DATE = date(9999, 12, 31)
+
+_NUM_FMT_MAP = {
+    "整数": 1,
+    "两位小数": 2,
+    "千分位": 3,
+    "千分位两位小数": 4,
+    "百分比": 9,
+    "两位百分比": 10,
+    "日期": 14,
+    "日期时间": 22,
+}
+_H_ALIGN = {"左": "left", "居中": "center", "右": "right"}
+_V_ALIGN = {"上": "top", "居中": "center", "下": "bottom"}
+_STYLE_KEYS = frozenset(
+    {
+        "加粗",
+        "斜体",
+        "字号",
+        "字体颜色",
+        "填充色",
+        "水平对齐",
+        "垂直对齐",
+        "换行",
+        "边框",
+        "数字格式",
+    }
+)
+_THIN_BORDER = (
+    '<border><left style="thin"><color auto="1"/></left>'
+    '<right style="thin"><color auto="1"/></right>'
+    '<top style="thin"><color auto="1"/></top>'
+    '<bottom style="thin"><color auto="1"/></bottom><diagonal/></border>'
+)
 
 _CONTENT_TYPES = _XML_DECL + (
     '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
@@ -509,8 +558,269 @@ def _col_letter(number):
     return "".join(reversed(chars))
 
 
-def write_xlsx(table):
-    """把表模型写成确定性 .xlsx 字节（单工作表 Sheet1，全部 inline string）。"""
+def _show_repr(value):
+    if isinstance(value, str):
+        escaped = (
+            value.replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("\n", "\\n")
+            .replace("\t", "\\t")
+            .replace("\r", "\\r")
+        )
+        return '"' + escaped + '"'
+    return _show_value(value)
+
+
+def _show_value(value):
+    if type(value) is bool:
+        return "真" if value else "假"
+    if type(value) is int:
+        return str(value)
+    if type(value) is float:
+        return str(value)
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return "空"
+    if type(value) is list:
+        return "[" + ", ".join(_show_repr(item) for item in value) + "]"
+    if isinstance(value, YayanDict):
+        if len(value) == 0:
+            return "{}"
+        parts = [
+            _show_repr(key) + ": " + _show_repr(item)
+            for key, item in value.items()
+        ]
+        return "{ " + ", ".join(parts) + " }"
+    return "<外部对象>"
+
+
+def _letters_to_num(letters):
+    number = 0
+    for ch in letters.upper():
+        number = number * 26 + (ord(ch) - 64)
+    return number
+
+
+def _parse_style_dict(style, region_raw):
+    parsed = {}
+    for key, value in style.items():
+        if key not in _STYLE_KEYS:
+            raise XlsxError(
+                f"样式键无效：{_show_value(key)}（区域 {region_raw}）"
+            )
+        if key in ("加粗", "斜体", "换行"):
+            if type(value) is not bool:
+                raise XlsxError(
+                    f"样式{key}无效：{_show_value(value)}"
+                    f"（区域 {region_raw}，应为布尔值）"
+                )
+            field = {"加粗": "bold", "斜体": "italic", "换行": "wrap"}[key]
+            parsed[field] = value
+        elif key == "字号":
+            if type(value) is not int or not 1 <= value <= 409:
+                raise XlsxError(
+                    f"样式字号无效：{_show_value(value)}"
+                    f"（区域 {region_raw}，应为 1–409 的整数）"
+                )
+            parsed["size"] = value
+        elif key in ("字体颜色", "填充色"):
+            if not isinstance(value, str) or _COLOR_RE.match(value) is None:
+                raise XlsxError(
+                    f"样式{key}无效：{_show_value(value)}"
+                    f"（区域 {region_raw}，应为 #RRGGBB）"
+                )
+            parsed["font_color" if key == "字体颜色" else "fill"] = (
+                value[1:].upper()
+            )
+        elif key == "水平对齐":
+            if not isinstance(value, str) or value not in _H_ALIGN:
+                raise XlsxError(
+                    f"样式水平对齐无效：{_show_value(value)}"
+                    f"（区域 {region_raw}，仅支持 左、居中、右）"
+                )
+            parsed["halign"] = _H_ALIGN[value]
+        elif key == "垂直对齐":
+            if not isinstance(value, str) or value not in _V_ALIGN:
+                raise XlsxError(
+                    f"样式垂直对齐无效：{_show_value(value)}"
+                    f"（区域 {region_raw}，仅支持 上、居中、下）"
+                )
+            parsed["valign"] = _V_ALIGN[value]
+        elif key == "边框":
+            if not isinstance(value, str) or value != "细":
+                raise XlsxError(
+                    f"样式边框无效：{_show_value(value)}"
+                    f"（区域 {region_raw}，仅支持 细）"
+                )
+            parsed["border"] = True
+        elif key == "数字格式":
+            if not isinstance(value, str) or value not in _NUM_FMT_MAP:
+                raise XlsxError(
+                    f"样式数字格式无效：{_show_value(value)}"
+                    f"（区域 {region_raw}，仅支持 整数、两位小数、千分位、"
+                    "千分位两位小数、百分比、两位百分比、日期、日期时间）"
+                )
+            parsed["num_fmt"] = _NUM_FMT_MAP[value]
+    return parsed
+
+
+def prepare_styles(table, styles):
+    """校验样式字典并返回 {(行, 列): 合并后的样式属性}。"""
+    if not isinstance(styles, YayanDict):
+        raise XlsxError(
+            "类型不符：写表 的样式必须是字典", include_path=False
+        )
+    row_count = len(table)
+    col_count = len(table[0])
+    overrides = {}
+    for region_raw, style_value in styles.items():
+        if not isinstance(region_raw, str):
+            raise XlsxError(
+                f"样式区域无效：{_show_value(region_raw)}"
+                "（应为 A1 或 A1:C3，且起点不大于终点）"
+            )
+        match = _REGION_RE.match(region_raw)
+        if match is None:
+            raise XlsxError(
+                f"样式区域无效：{region_raw}"
+                "（应为 A1 或 A1:C3，且起点不大于终点）"
+            )
+        col1 = _letters_to_num(match.group(1))
+        row1 = int(match.group(2))
+        if match.group(3) is None:
+            col2, row2 = col1, row1
+        else:
+            col2 = _letters_to_num(match.group(3))
+            row2 = int(match.group(4))
+        if col1 > col2 or row1 > row2:
+            raise XlsxError(
+                f"样式区域无效：{region_raw}"
+                "（应为 A1 或 A1:C3，且起点不大于终点）"
+            )
+        if col2 > col_count or row2 > row_count:
+            raise XlsxError(f"样式区域超出表格范围：{region_raw}")
+        if not isinstance(style_value, YayanDict):
+            raise XlsxError(
+                f"样式区域 {region_raw} 的值必须是字典"
+            )
+        parsed = _parse_style_dict(style_value, region_raw)
+        if not parsed:
+            continue
+        for row_index in range(row1, row2 + 1):
+            for col_index in range(col1, col2 + 1):
+                target = overrides.setdefault((row_index, col_index), {})
+                target.update(parsed)
+    return overrides
+
+
+def _classify_cell(text):
+    """返回 (kind, 写出值, 自动数字格式)：日期/日期时间/普通数字/文本。"""
+    match = _DATE_RE.match(text)
+    if match is not None:
+        try:
+            value = date(
+                int(match.group(1)),
+                int(match.group(2)),
+                int(match.group(3)),
+            )
+        except ValueError:
+            value = None
+        if value is not None and _MIN_DATE <= value <= _MAX_DATE:
+            return "number", str((value - _EXCEL_EPOCH).days), 14
+    match = _DATETIME_RE.match(text)
+    if match is not None:
+        try:
+            value = date(
+                int(match.group(1)),
+                int(match.group(2)),
+                int(match.group(3)),
+            )
+        except ValueError:
+            value = None
+        hour = int(match.group(4))
+        minute = int(match.group(5))
+        second = int(match.group(6))
+        if (
+            value is not None
+            and _MIN_DATE <= value <= _MAX_DATE
+            and hour <= 23
+            and minute <= 59
+            and second <= 59
+        ):
+            days = (value - _EXCEL_EPOCH).days
+            total = hour * 3600 + minute * 60 + second
+            if total == 0:
+                return "number", str(days), 22
+            serial = f"{days + total / 86400:.10f}".rstrip("0").rstrip(".")
+            return "number", serial, 22
+    if _NUMBER_RE.match(text) is not None:
+        return "number", text, None
+    return "text", text, None
+
+
+def _font_xml(bold, italic, size, color):
+    parts = ["<font>"]
+    if bold:
+        parts.append("<b/>")
+    if italic:
+        parts.append("<i/>")
+    parts.append(f'<sz val="{size}"/>')
+    if color is not None:
+        parts.append(f'<color rgb="FF{color}"/>')
+    parts.append('<name val="Calibri"/></font>')
+    return "".join(parts)
+
+
+def _xf_xml(num_fmt, font_id, fill_id, border_id, halign, valign, wrap):
+    attrs = [
+        f'numFmtId="{num_fmt}"',
+        f'fontId="{font_id}"',
+        f'fillId="{fill_id}"',
+        f'borderId="{border_id}"',
+        'xfId="0"',
+    ]
+    if num_fmt != 0:
+        attrs.append('applyNumberFormat="1"')
+    if font_id != 0:
+        attrs.append('applyFont="1"')
+    if fill_id != 0:
+        attrs.append('applyFill="1"')
+    if border_id != 0:
+        attrs.append('applyBorder="1"')
+    has_alignment = halign is not None or valign is not None or wrap
+    if has_alignment:
+        attrs.append('applyAlignment="1"')
+        align_attrs = []
+        if halign is not None:
+            align_attrs.append(f'horizontal="{halign}"')
+        if valign is not None:
+            align_attrs.append(f'vertical="{valign}"')
+        if wrap:
+            align_attrs.append('wrapText="1"')
+        return (
+            f'<xf {" ".join(attrs)}>'
+            f'<alignment {" ".join(align_attrs)}/></xf>'
+        )
+    return f'<xf {" ".join(attrs)}/>'
+
+
+def _build_styles_xml(fonts, fills, borders, xfs):
+    return _XML_DECL + (
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f'<fonts count="{len(fonts)}">' + "".join(fonts) + "</fonts>"
+        f'<fills count="{len(fills)}">' + "".join(fills) + "</fills>"
+        f'<borders count="{len(borders)}">' + "".join(borders) + "</borders>"
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+        f'<cellXfs count="{len(xfs)}">' + "".join(xfs) + "</cellXfs>"
+        '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
+        "</styleSheet>\n"
+    )
+
+
+def write_xlsx(table, styles=None):
+    """把表模型写成确定性 .xlsx 字节（单工作表 Sheet1；v0.22 支持样式与日期/数值）。"""
+    overrides = prepare_styles(table, styles) if styles is not None else {}
     row_count = len(table)
     col_count = len(table[0])
     last_col = _col_letter(col_count)
@@ -518,18 +828,121 @@ def write_xlsx(table):
         dimension = "A1"
     else:
         dimension = f"A1:{last_col}{row_count}"
+
+    font_keys = [(False, False, 11, None)]
+    font_xmls = ['<font><sz val="11"/><name val="Calibri"/></font>']
+    fill_index = {}
+    fill_xmls = [
+        '<fill><patternFill patternType="none"/></fill>',
+        '<fill><patternFill patternType="gray125"/></fill>',
+    ]
+    border_index = {}
+    border_xmls = [
+        "<border><left/><right/><top/><bottom/><diagonal/></border>"
+    ]
+    xf_index = {(0, 0, 0, 0, None, None, False): 0}
+    xf_xmls = ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>']
+
     rows_xml = []
     for row_index, row in enumerate(table, 1):
         cells_xml = []
         for col_index, cell in enumerate(row, 1):
-            ref = f"{_col_letter(col_index)}{row_index}"
-            text = _xml_text(cell)
-            cells_xml.append(
-                f'<c r="{ref}" t="inlineStr"><is>'
-                f'<t xml:space="preserve">{text}</t></is></c>'
+            kind, value, auto_numfmt = _classify_cell(cell)
+            style = overrides.get((row_index, col_index), {})
+            bold = style.get("bold", False)
+            italic = style.get("italic", False)
+            size = style.get("size", 11)
+            font_color = style.get("font_color")
+            fill = style.get("fill")
+            border = style.get("border", False)
+            halign = style.get("halign")
+            valign = style.get("valign")
+            wrap = style.get("wrap", False)
+            explicit_numfmt = style.get("num_fmt")
+            if explicit_numfmt is not None:
+                num_fmt = explicit_numfmt
+            elif auto_numfmt is not None:
+                num_fmt = auto_numfmt
+            else:
+                num_fmt = 0
+
+            font_key = (bold, italic, size, font_color)
+            try:
+                font_id = font_keys.index(font_key)
+            except ValueError:
+                font_id = len(font_keys)
+                font_keys.append(font_key)
+                font_xmls.append(
+                    _font_xml(bold, italic, size, font_color)
+                )
+            if fill is None:
+                fill_id = 0
+            else:
+                fill_id = fill_index.get(fill)
+                if fill_id is None:
+                    fill_id = len(fill_xmls)
+                    fill_index[fill] = fill_id
+                    fill_xmls.append(
+                        '<fill><patternFill patternType="solid">'
+                        f'<fgColor rgb="FF{fill}"/><bgColor indexed="64"/>'
+                        "</patternFill></fill>"
+                    )
+            if border:
+                border_id = border_index.get(True)
+                if border_id is None:
+                    border_id = len(border_xmls)
+                    border_index[True] = border_id
+                    border_xmls.append(_THIN_BORDER)
+            else:
+                border_id = 0
+            xf_key = (
+                num_fmt,
+                font_id,
+                fill_id,
+                border_id,
+                halign,
+                valign,
+                wrap,
             )
+            xf_id = xf_index.get(xf_key)
+            if xf_id is None:
+                xf_id = len(xf_xmls)
+                xf_index[xf_key] = xf_id
+                xf_xmls.append(
+                    _xf_xml(
+                        num_fmt,
+                        font_id,
+                        fill_id,
+                        border_id,
+                        halign,
+                        valign,
+                        wrap,
+                    )
+                )
+            ref = f"{_col_letter(col_index)}{row_index}"
+            s_attr = f' s="{xf_id}"' if xf_id != 0 else ""
+            if kind == "text":
+                text = _xml_text(value)
+                cells_xml.append(
+                    f'<c r="{ref}"{s_attr} t="inlineStr"><is>'
+                    f'<t xml:space="preserve">{text}</t></is></c>'
+                )
+            else:
+                cells_xml.append(f'<c r="{ref}"{s_attr}><v>{value}</v></c>')
         rows_xml.append(
             f'<row r="{row_index}">' + "".join(cells_xml) + "</row>"
+        )
+
+    if (
+        len(font_xmls) == 1
+        and len(fill_xmls) == 2
+        and len(border_xmls) == 1
+        and len(xf_xmls) == 1
+    ):
+        styles_xml = _STYLES
+    else:
+        styles_xml = _build_styles_xml(
+            font_xmls, fill_xmls, border_xmls, xf_xmls
         )
     sheet = _XML_DECL + (
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
@@ -546,7 +959,7 @@ def write_xlsx(table):
         ("docProps/core.xml", _CORE),
         ("xl/workbook.xml", _WORKBOOK),
         ("xl/_rels/workbook.xml.rels", _WORKBOOK_RELS),
-        ("xl/styles.xml", _STYLES),
+        ("xl/styles.xml", styles_xml),
         ("xl/worksheets/sheet1.xml", sheet),
     ]
     buf = io.BytesIO()

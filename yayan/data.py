@@ -1,4 +1,4 @@
-"""v0.11–v0.16 `.数据` 场景：CSV/TSV/xlsx、表模型、表文本、JSON 读写、写文件与场景校验（见 18–20、25）。"""
+"""v0.11–v0.22 `.数据` 场景：CSV/TSV/xlsx、表模型、表文本、JSON 读写、写文件与场景校验（见 18–20、25、31）。"""
 import json
 import math
 import os
@@ -717,7 +717,13 @@ def _fn_写文本(interp, args, node):
 
 
 def _fn_写表(interp, args, node):
-    _check_arity(interp, "写表", args, 2, node)
+    if len(args) not in (2, 3):
+        data_error(
+            "写表",
+            f"参数数量不符：写表 需要 2 或 3 个参数，实际为 {len(args)} 个",
+            node,
+            interp,
+        )
     raw = args[0]
     if not isinstance(raw, str):
         data_error(
@@ -730,16 +736,38 @@ def _fn_写表(interp, args, node):
     ext = os.path.splitext(raw)[1]
     if ext.lower() == ".xlsx":
         table = _validate_table(interp, "写表", args[1], node)
+        styles = None
+        if len(args) == 3:
+            styles = args[2]
+            if not isinstance(styles, YayanDict):
+                data_error(
+                    "写表", "类型不符：写表 的样式必须是字典", node, interp
+                )
+            try:
+                xlsx.prepare_styles(table, styles)
+            except xlsx.XlsxError as exc:
+                message = f"写表失败：{exc.message}"
+                if exc.include_path:
+                    message += f"：{raw}"
+                data_error("写表", message, node, interp)
         lexical = _lexical_data_path(interp, raw, node)
         if os.path.islink(lexical):
             data_error("写表", f"写表失败：目标是符号链接：{raw}", node, interp)
         if os.path.isdir(target):
             data_error("写表", f"写表失败：目标是目录：{raw}", node, interp)
         try:
-            data = xlsx.write_xlsx(table)
+            data = xlsx.write_xlsx(table, styles)
         except xlsx.XlsxError as exc:
+            message = f"写表失败：{exc.message}"
+            if exc.include_path:
+                message += f"：{raw}"
             data_error(
-                "写表", f"写表失败：{exc.message}：{raw}", node, interp
+                "写表",
+                message,
+                node,
+                interp,
+                line=exc.row if exc.row is not None else None,
+                col=exc.col if exc.col is not None else None,
             )
         _atomic_write(interp, raw, target, data, "写表", node)
         return None
@@ -750,6 +778,10 @@ def _fn_写表(interp, args, node):
             f"写表失败：不支持的文件后缀：{shown}（仅支持 .csv、.tsv 与 .xlsx）：{raw}",
             node,
             interp,
+        )
+    if len(args) == 3:
+        data_error(
+            "写表", f"写表失败：仅 .xlsx 支持样式：{raw}", node, interp
         )
     table = _validate_table(interp, "写表", args[1], node)
     delimiter = "," if ext == ".csv" else "\t"
