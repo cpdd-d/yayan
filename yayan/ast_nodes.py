@@ -141,14 +141,34 @@ class SlotEntry(Node):
         self.block = block
 
 
-class ComponentUse(Node):
-    """v0.17–v0.19 组件使用：`用 名称(实参...){ 插槽 }`。"""
+class ComponentAttr(Node):
+    """v0.26 组件透传属性：`[类="高亮", id="甲"]` 中的一项（name 已规范化）。"""
 
-    def __init__(self, name, args, line, col, named_args=None, slot=None, slots=None):
+    def __init__(self, name, expr, line, col):
+        super().__init__(line, col)
+        self.name = name
+        self.expr = expr
+
+
+class ComponentUse(Node):
+    """v0.17–v0.26 组件使用：`用 名称(实参...) [属性...] { 插槽 }`。"""
+
+    def __init__(
+        self,
+        name,
+        args,
+        line,
+        col,
+        named_args=None,
+        slot=None,
+        slots=None,
+        attrs=None,
+    ):
         super().__init__(line, col)
         self.name = name
         self.args = args
         self.named_args = named_args if named_args is not None else []
+        self.attrs = list(attrs) if attrs is not None else []
         if slots is not None:
             self.slots = list(slots)
         elif slot is not None:

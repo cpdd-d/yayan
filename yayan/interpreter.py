@@ -2,6 +2,7 @@
 import importlib
 import io
 import os
+import re
 import sys
 import types
 
@@ -110,6 +111,69 @@ def _slot_label(name):
     return f'插槽("{name}")'
 
 
+_ROOT_ATTR_RE = re.compile(r' ([^ ="]+)="([^"]*)"')
+
+
+def _merge_class_values(own, caller):
+    if own and caller:
+        return own + " " + caller
+    return own or caller
+
+
+def _merge_style_values(own, caller):
+    if not own:
+        return caller
+    if not caller:
+        return own
+    left = own.rstrip()
+    if left.endswith(";"):
+        return left + " " + caller.lstrip()
+    return left + "; " + caller.lstrip()
+
+
+def _merge_root_attributes(start_tag, caller_attrs):
+    inner = start_tag[1:-1]
+    if " " in inner:
+        tag_name = inner.split(" ", 1)[0]
+        rest = inner[len(tag_name):]
+    else:
+        tag_name, rest = inner, ""
+    existing = []
+    pos = 0
+    for match in _ROOT_ATTR_RE.finditer(rest):
+        if match.start() != pos:
+            return None
+        existing.append([match.group(1), match.group(2)])
+        pos = match.end()
+    if pos != len(rest):
+        return None
+    index = {}
+    scope_index = None
+    for i, (name, _value) in enumerate(existing):
+        key = name.lower()
+        index[key] = i
+        if key == "data-yy-scope":
+            scope_index = i
+    appended = []
+    for name, value in caller_attrs:
+        key = name.lower()
+        if key in index:
+            i = index[key]
+            if key == "class":
+                existing[i][1] = _merge_class_values(existing[i][1], value)
+            elif key == "style":
+                existing[i][1] = _merge_style_values(existing[i][1], value)
+            else:
+                existing[i][1] = value
+        else:
+            appended.append([name, value])
+    if appended:
+        insert_at = scope_index if scope_index is not None else len(existing)
+        existing[insert_at:insert_at] = appended
+    rendered = "".join(f' {name}="{value}"' for name, value in existing)
+    return f"<{tag_name}{rendered}>"
+
+
 def _program_uses_typescript(program):
     """静态检查程序中是否存在 .ts/.mts/.cts 引入，用于预选支持 TS 的 worker。"""
 
@@ -157,6 +221,7 @@ class Interpreter:
         self._slot_frames = []
         self._in_slot_code = False
         self._in_fallback_code = False
+        self._root_owner_stack = []
         self.scoped_styles = []
         self._js_runtime = None
         self._program_uses_ts = False
@@ -639,7 +704,22 @@ class Interpreter:
                         str(p) if isinstance(p, HtmlFragment) else escape_html(str(p))
                         for p in (left, right)
                     ]
-                    return HtmlFragment("".join(parts))
+                    left_meta = (
+                        list(getattr(left, "_yy_elements", []))
+                        if isinstance(left, HtmlFragment)
+                        else []
+                    )
+                    right_meta = (
+                        list(getattr(right, "_yy_elements", []))
+                        if isinstance(right, HtmlFragment)
+                        else []
+                    )
+                    offset = len(parts[0])
+                    meta = left_meta + [
+                        (start + offset, end + offset, owner)
+                        for start, end, owner in right_meta
+                    ]
+                    return HtmlFragment("".join(parts), meta)
                 if isinstance(left, ComponentParam) or isinstance(
                     right, ComponentParam
                 ):
@@ -833,6 +913,12 @@ class Interpreter:
                     arg_values[param_name] = default
                 else:
                     arg_values[param_name] = ComponentParam(str(default))
+        passthrough_attrs = []
+        for attr in getattr(node, "attrs", []):
+            value = self.eval(attr.expr, scope)
+            passthrough_attrs.append(
+                (attr.name, escape_html(self.display(value)))
+            )
         comp_scope = Scope(parent=self.builtin_scope)
         for param_name in info.params:
             comp_scope.values[param_name] = Cell(arg_values[param_name])
@@ -850,6 +936,9 @@ class Interpreter:
             self._register_scoped_style(info)
         no_value = object()
         last_value = no_value
+        result = ""
+        owner_token = object()
+        self._root_owner_stack.append(owner_token)
         try:
             try:
                 for stmt in info.body.stmts:
@@ -861,21 +950,68 @@ class Interpreter:
                         self.execute(stmt, comp_scope)
                         last_value = no_value
             except ReturnSignal as sig:
-                return sig.value
+                result = sig.value
             except RecursionError:
                 filename = info.filename or self.filename
                 raise YayanRuntimeError(
                     "调用嵌套过深", node.line, node.col, filename
                 )
+            else:
+                result = "" if last_value is no_value else last_value
         finally:
+            self._root_owner_stack.pop()
             self._slot_frames.pop()
             self._component_depth -= 1
             self.frames.pop()
             self._in_slot_code = previous_in_slot
             self._in_fallback_code = previous_in_fallback
-        if last_value is no_value:
-            return ""
-        return last_value
+        if passthrough_attrs:
+            result = self._apply_passthrough_attrs(
+                info, node, result, passthrough_attrs, owner_token
+            )
+        return result
+
+    def _apply_passthrough_attrs(self, info, node, result, attrs, owner_token):
+        no_root = f"组件 {info.name} 没有根元素，不能接收透传属性"
+        multi_root = f"组件 {info.name} 有多个根元素，不能接收透传属性"
+        if not isinstance(result, str):
+            self.runtime(no_root, node)
+        text = str(result)
+        meta = (
+            list(getattr(result, "_yy_elements", []))
+            if isinstance(result, HtmlFragment)
+            else []
+        )
+        own = [span for span in meta if span[2] is owner_token]
+        if not own:
+            self.runtime(no_root, node)
+        if len(own) > 1:
+            self.runtime(multi_root, node)
+        start, end, _owner = own[0]
+        if text[:start].strip() or text[end:].strip():
+            self.runtime(multi_root, node)
+        if start >= len(text) or text[start] != "<":
+            self.runtime(no_root, node)
+        start_tag_end = text.find(">", start, end)
+        if start_tag_end < 0:
+            self.runtime(no_root, node)
+        start_tag = text[start : start_tag_end + 1]
+        new_start_tag = _merge_root_attributes(start_tag, attrs)
+        if new_start_tag is None:
+            self.runtime(no_root, node)
+        new_text = text[:start] + new_start_tag + text[start_tag_end + 1 :]
+        delta = len(new_text) - len(text)
+        new_meta = []
+        for span_start, span_end, span_owner in meta:
+            if span_start == start and span_end == end:
+                new_meta.append((span_start, span_end + delta, span_owner))
+            elif span_start >= start_tag_end:
+                new_meta.append(
+                    (span_start + delta, span_end + delta, span_owner)
+                )
+            else:
+                new_meta.append((span_start, span_end, span_owner))
+        return HtmlFragment(new_text, new_meta)
 
     def _component_param_type_error(self, info, param_name, ptype, value, node):
         expected = {
@@ -927,12 +1063,14 @@ class Interpreter:
     def render_slot(self, slot_node, caller_scope):
         previous_in_slot = self._in_slot_code
         self._in_slot_code = True
+        self._root_owner_stack.append(None)
         try:
             parts = []
             scope = Scope(parent=caller_scope)
             self._execute_slot_stmts(slot_node.stmts, scope, parts)
             return HtmlFragment("".join(parts))
         finally:
+            self._root_owner_stack.pop()
             self._in_slot_code = previous_in_slot
 
     def render_fallback(self, fallback_node, definer_scope):

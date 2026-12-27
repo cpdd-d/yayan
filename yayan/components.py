@@ -5,6 +5,7 @@ CSS 子集校验、选择器作用域改写与元素作用域属性标记。
 v0.23 补全伪元素、`@keyframes` 作用域重命名与多层条件块（见 docs/32）。
 v0.24 新增插槽回退内容（见 docs/33）。
 v0.25 新增组件参数类型声明与校验（见 docs/34）。
+v0.26 新增 `.组件` 属性透传（见 docs/35）。
 """
 import hashlib
 import os
@@ -1132,6 +1133,8 @@ def _mark_slot_call_fallbacks(node, scope_id):
             _mark_slot_call_fallbacks(arg, scope_id)
         for named_arg in node.named_args:
             _mark_slot_call_fallbacks(named_arg.expr, scope_id)
+        for attr in getattr(node, "attrs", []):
+            _mark_slot_call_fallbacks(attr.expr, scope_id)
         for entry in node.slots:
             _mark_slot_call_fallbacks(entry.block, scope_id)
         return
@@ -1162,6 +1165,8 @@ def mark_scoped_elements(node, scope_id):
             mark_scoped_elements(arg, scope_id)
         for named_arg in node.named_args:
             mark_scoped_elements(named_arg.expr, scope_id)
+        for attr in getattr(node, "attrs", []):
+            mark_scoped_elements(attr.expr, scope_id)
         for entry in node.slots:
             _mark_slot_call_fallbacks(entry.block, scope_id)
         return
@@ -1436,6 +1441,8 @@ class _Analyzer:
                     visit(arg)
                 for named_arg in node.named_args:
                     visit(named_arg.expr)
+                for attr in getattr(node, "attrs", []):
+                    visit(attr.expr)
                 for entry in node.slots:
                     self._walk_structure(
                         entry.block,

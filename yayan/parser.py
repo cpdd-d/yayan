@@ -1,10 +1,13 @@
 """递归下降语法分析器。"""
+import re
+
 from .ast_nodes import (
     Binary,
     Block,
     BoolLit,
     Call,
     Compare,
+    ComponentAttr,
     ComponentDef,
     ComponentUse,
     DictLit,
@@ -41,6 +44,7 @@ from .lexer import KEYWORDS
 
 TYPE_NAMES = {"int", "float", "str", "bool", "list", "func", "any", "字典"}
 COMPONENT_PARAM_TYPES = {"文本", "数字", "布尔", "任意"}
+_COMPONENT_ATTR_NAME_RE = re.compile(r"^[A-Za-z_:][A-Za-z0-9_.:-]*$")
 
 
 def _attach_filename(node, filename):
@@ -474,12 +478,113 @@ class Parser:
         name = self.expect_ident("组件名")
         self.expect("LPAREN", "「(」")
         args, named_args = self.parse_component_arg_list()
+        attrs = []
+        if self._looks_like_component_attr_list():
+            attrs = self.parse_component_attr_list()
         slots = []
         if self.peek().kind == "LBRACE":
             slots = self.parse_component_slot_block()
         return ComponentUse(
-            name, args, t.line, t.col, named_args=named_args, slots=slots
+            name,
+            args,
+            t.line,
+            t.col,
+            named_args=named_args,
+            slots=slots,
+            attrs=attrs,
         )
+
+    def _looks_like_component_attr_list(self):
+        if self.peek().kind != "LBRACKET":
+            return False
+        if self.peek(1).kind == "RBRACKET":
+            return True
+        depth = 0
+        k = 1
+        while True:
+            kind = self.peek(k).kind
+            if kind == "EOF":
+                return False
+            if kind == "LBRACKET":
+                depth += 1
+            elif kind == "RBRACKET":
+                if depth == 0:
+                    return False
+                depth -= 1
+            elif kind == "EQUAL" and depth == 0:
+                return True
+            k += 1
+
+    def parse_component_attr_list(self):
+        self.expect("LBRACKET", "「[」")
+        attrs = []
+        seen = {}
+        if self.peek().kind == "RBRACKET":
+            self.advance()
+            return attrs
+        while True:
+            name_tok = self.peek()
+            raw_name = self._parse_component_attr_name()
+            if self.peek().kind != "EQUAL":
+                self.error(
+                    "期望「=」（组件属性格式为 属性名=表达式）", self.peek()
+                )
+            self.advance()
+            expr = self.parse_expr()
+            name = raw_name
+            if name == "类":
+                name = "class"
+            if _COMPONENT_ATTR_NAME_RE.match(name) is None:
+                self.error(
+                    f"属性名无效：{raw_name}（HTML 属性名需以字母、_ 或 : 开头，"
+                    "仅含字母、数字、_、.、:、-）",
+                    name_tok,
+                )
+            key = name.lower()
+            if key == "data-yy-scope":
+                self.error(
+                    "保留属性名：data-yy-scope 不能由调用方传入", name_tok
+                )
+            if key in seen:
+                self.error(
+                    f"属性重复：{name}（同一组件调用中属性名必须唯一）",
+                    name_tok,
+                )
+            seen[key] = name
+            attrs.append(
+                ComponentAttr(name, expr, name_tok.line, name_tok.col)
+            )
+            if self.peek().kind == "COMMA":
+                self.advance()
+                if self.peek().kind == "RBRACKET":
+                    break
+                continue
+            break
+        self.expect("RBRACKET", "「]」")
+        return attrs
+
+    def _parse_component_attr_name(self):
+        tok = self.peek()
+        if tok.kind == "STRING":
+            self.advance()
+            return tok.value
+        if tok.kind != "IDENT":
+            self.error(
+                f"属性名无效：{tok.describe()}（HTML 属性名需以字母、_ 或 : 开头，"
+                "仅含字母、数字、_、.、:、-）",
+                tok,
+            )
+        parts = [self.advance().value]
+        while self.peek().kind == "MINUS":
+            self.advance()
+            nxt = self.peek()
+            if nxt.kind not in ("IDENT", "INT"):
+                self.error(
+                    "期望 属性名（组件属性格式为 属性名=表达式）", nxt
+                )
+            self.advance()
+            parts.append("-" + nxt.value)
+        return "".join(parts)
 
     def parse_component_slot_block(self):
         t = self.expect("LBRACE", "「{」")

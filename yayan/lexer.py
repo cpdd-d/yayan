@@ -179,7 +179,7 @@ class Lexer:
                 self.col += 1
                 continue
             if ch == "=":
-                if "(" in delimiters:
+                if "(" in delimiters or "[" in delimiters:
                     tokens.append(Token("EQUAL", "=", self.line, self.col))
                     self.i += 1
                     self.col += 1

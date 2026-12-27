@@ -7,7 +7,16 @@ from .script import SCRIPT_FNS
 
 
 class HtmlFragment(str):
-    """HTML 片段：字符串类值，内容是已渲染的 HTML（见 08 §2.6）。"""
+    """HTML 片段：字符串类值，内容是已渲染的 HTML（见 08 §2.6）。
+
+    v0.26：`_yy_elements` 记录片段中顶层自有元素的 (start, end, owner) 区间，
+    用于组件透传属性定位根元素；普通构造为空列表。
+    """
+
+    def __new__(cls, value="", elements=None):
+        obj = super().__new__(cls, value)
+        obj._yy_elements = list(elements) if elements else []
+        return obj
 
 
 class ComponentParam(str):
@@ -91,6 +100,15 @@ def _scope_pairs(node):
     return []
 
 
+def _current_root_owner(interp):
+    stack = getattr(interp, "_root_owner_stack", None)
+    return stack[-1] if stack else None
+
+
+def _root_element_meta(interp, value):
+    return [(0, len(value), _current_root_owner(interp))]
+
+
 def _fn_标(interp, args, node):
     if len(args) not in (2, 3):
         interp.runtime("参数数量不符：标 需要 2 或 3 个参数", node)
@@ -105,7 +123,8 @@ def _fn_标(interp, args, node):
     pairs = _check_attrs(interp, "标", args[2], node) if len(args) == 3 else []
     pairs.extend(_scope_pairs(node))
     attrs = _render_attrs(pairs)
-    return HtmlFragment(f"<{tag}{attrs}>{rendered}</{tag}>")
+    value = f"<{tag}{attrs}>{rendered}</{tag}>"
+    return HtmlFragment(value, _root_element_meta(interp, value))
 
 
 def _fn_空标(interp, args, node):
@@ -115,7 +134,8 @@ def _fn_空标(interp, args, node):
     pairs = _check_attrs(interp, "空标", args[1], node) if len(args) == 2 else []
     pairs.extend(_scope_pairs(node))
     attrs = _render_attrs(pairs)
-    return HtmlFragment(f"<{tag}{attrs}>")
+    value = f"<{tag}{attrs}>"
+    return HtmlFragment(value, _root_element_meta(interp, value))
 
 
 def _fn_成页(interp, args, node):
