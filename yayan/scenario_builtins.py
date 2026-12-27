@@ -84,6 +84,13 @@ def _render_attrs(pairs):
     return " " + " ".join(rendered)
 
 
+def _scope_pairs(node):
+    scope_id = getattr(node, "scope_id", None)
+    if scope_id:
+        return [("data-yy-scope", escape_html(str(scope_id)))]
+    return []
+
+
 def _fn_标(interp, args, node):
     if len(args) not in (2, 3):
         interp.runtime("参数数量不符：标 需要 2 或 3 个参数", node)
@@ -95,9 +102,9 @@ def _fn_标(interp, args, node):
         rendered = str(content)
     else:
         rendered = escape_html(interp.display(content))
-    attrs = ""
-    if len(args) == 3:
-        attrs = _render_attrs(_check_attrs(interp, "标", args[2], node))
+    pairs = _check_attrs(interp, "标", args[2], node) if len(args) == 3 else []
+    pairs.extend(_scope_pairs(node))
+    attrs = _render_attrs(pairs)
     return HtmlFragment(f"<{tag}{attrs}>{rendered}</{tag}>")
 
 
@@ -105,9 +112,9 @@ def _fn_空标(interp, args, node):
     if len(args) not in (1, 2):
         interp.runtime("参数数量不符：空标 需要 1 或 2 个参数", node)
     tag = _check_tag(interp, "空标", args[0], node)
-    attrs = ""
-    if len(args) == 2:
-        attrs = _render_attrs(_check_attrs(interp, "空标", args[1], node))
+    pairs = _check_attrs(interp, "空标", args[1], node) if len(args) == 2 else []
+    pairs.extend(_scope_pairs(node))
+    attrs = _render_attrs(pairs)
     return HtmlFragment(f"<{tag}{attrs}>")
 
 
@@ -132,6 +139,10 @@ def _fn_成页(interp, args, node):
     if isinstance(content, ComponentParam):
         content = escape_text(str(content))
     head_line = f"{head}\n" if head else ""
+    scoped_css = "".join(
+        css for _info, css in getattr(interp, "scoped_styles", [])
+    )
+    scoped_line = f"<style>\n{scoped_css}</style>\n" if scoped_css else ""
     document = (
         "<!DOCTYPE html>\n"
         '<html lang="zh-CN">\n'
@@ -140,6 +151,7 @@ def _fn_成页(interp, args, node):
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         f"<title>{title}</title>\n"
         f"{head_line}"
+        f"{scoped_line}"
         "</head>\n"
         "<body>\n"
         f"{content}\n"

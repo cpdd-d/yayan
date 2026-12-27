@@ -5,19 +5,22 @@ from .errors import YayanLexError
 
 
 class Token:
-    __slots__ = ("kind", "value", "line", "col")
+    __slots__ = ("kind", "value", "line", "col", "meta")
 
     def __init__(self, kind, value, line, col):
         self.kind = kind
         self.value = value
         self.line = line
         self.col = col
+        self.meta = None
 
     def describe(self):
         if self.kind == "NEWLINE":
             return "换行"
         if self.kind == "EOF":
             return "文件结束"
+        if self.kind == "STYLE_BLOCK":
+            return "样式块"
         return self.value if self.value else self.kind
 
 
@@ -192,6 +195,10 @@ class Lexer:
                     "无法识别的字符：「!」", self.line, self.col, self.filename
                 )
             if ch.isidentifier():
+                style_token = self._try_lex_style_block()
+                if style_token is not None:
+                    tokens.append(style_token)
+                    continue
                 tokens.append(self._lex_identifier())
                 continue
             if _forbidden_fullwidth(ch):
@@ -284,3 +291,92 @@ class Lexer:
         self.i = j
         self.col += j - i
         return Token(KEYWORDS.get(word, "IDENT"), word, line, col)
+
+    def _advance_raw_char(self):
+        text = self.text
+        ch = text[self.i]
+        if ch == "\r":
+            if self.i + 1 < self.n and text[self.i + 1] == "\n":
+                self.i += 2
+            else:
+                self.i += 1
+            self.line += 1
+            self.col = 1
+        elif ch == "\n":
+            self.i += 1
+            self.line += 1
+            self.col = 1
+        else:
+            self.i += 1
+            self.col += 1
+
+    def _try_lex_style_block(self):
+        """v0.21：识别 `样式 { ... }` 并原样捕获 CSS 文本（不做雅言词法切分）。"""
+        text = self.text
+        n = self.n
+        if text[self.i:self.i + 2] != "样式":
+            return None
+        j = self.i + 2
+        if j < n and text[self.i:j + 1].isidentifier():
+            return None
+        k = j
+        while k < n and text[k] in " \t\r\n":
+            k += 1
+        if k >= n or text[k] != "{":
+            return None
+        line, col = self.line, self.col
+        while self.i < k:
+            self._advance_raw_char()
+        # 此时位于 '{'
+        self.i += 1
+        self.col += 1
+        content_line, content_col = self.line, self.col
+        start = self.i
+        depth = 1
+        quote = None
+        in_comment = False
+        while self.i < n:
+            ch = text[self.i]
+            if in_comment:
+                if ch == "*" and self.i + 1 < n and text[self.i + 1] == "/":
+                    self._advance_raw_char()
+                    self._advance_raw_char()
+                    in_comment = False
+                else:
+                    self._advance_raw_char()
+                continue
+            if quote is not None:
+                if ch == "\\":
+                    self._advance_raw_char()
+                    if self.i < n:
+                        self._advance_raw_char()
+                    continue
+                if ch == quote:
+                    quote = None
+                self._advance_raw_char()
+                continue
+            if ch in ('"', "'"):
+                quote = ch
+                self._advance_raw_char()
+                continue
+            if ch == "/" and self.i + 1 < n and text[self.i + 1] == "*":
+                self._advance_raw_char()
+                self._advance_raw_char()
+                in_comment = True
+                continue
+            if ch == "{":
+                depth += 1
+                self._advance_raw_char()
+                continue
+            if ch == "}":
+                depth -= 1
+                if depth == 0:
+                    raw = text[start:self.i]
+                    self._advance_raw_char()
+                    token = Token("STYLE_BLOCK", raw, line, col)
+                    token.meta = (content_line, content_col)
+                    return token
+                self._advance_raw_char()
+                continue
+            self._advance_raw_char()
+        raise YayanLexError("样式块未闭合：缺少「}」", line, col, self.filename)

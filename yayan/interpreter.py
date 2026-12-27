@@ -29,6 +29,7 @@ from .ast_nodes import (
     Return,
     SlotCall,
     StringLit,
+    StyleBlock,
     Unary,
     UnaryNot,
     VarDecl,
@@ -155,6 +156,7 @@ class Interpreter:
         self._component_depth = 0
         self._slot_frames = []
         self._in_slot_code = False
+        self.scoped_styles = []
         self._js_runtime = None
         self._program_uses_ts = False
 
@@ -352,6 +354,8 @@ class Interpreter:
                     self.write_text(str(value))
         elif isinstance(stmt, ComponentDef):
             self.runtime(f"内部错误：未展开的组件定义：{stmt.name}", stmt)
+        elif isinstance(stmt, StyleBlock):
+            self.runtime("内部错误：未展开的样式块", stmt)
         elif isinstance(stmt, VarDecl):
             value = self.eval(stmt.value, scope)
             self.bind_value(scope, stmt.name, value, stmt.annotation, stmt)
@@ -817,11 +821,15 @@ class Interpreter:
         self.frames.append(info.name)
         self._component_depth += 1
         self._slot_frames.append((info, slot_provider))
+        if info.style_css:
+            self._register_scoped_style(info)
         no_value = object()
         last_value = no_value
         try:
             try:
                 for stmt in info.body.stmts:
+                    if isinstance(stmt, StyleBlock):
+                        continue
                     if isinstance(stmt, ExprStmt):
                         last_value = self.eval(stmt.expr, comp_scope)
                     else:
@@ -842,6 +850,12 @@ class Interpreter:
         if last_value is no_value:
             return ""
         return last_value
+
+    def _register_scoped_style(self, info):
+        for existing, _css in self.scoped_styles:
+            if existing is info:
+                return
+        self.scoped_styles.append((info, info.style_css))
 
     def eval_slot_call(self, node, scope):
         name = getattr(node, "name", "默认")
@@ -947,6 +961,8 @@ class Interpreter:
                 self.runtime(
                     f"内部错误：未展开的组件定义：{stmt.name}", stmt
                 )
+            elif isinstance(stmt, StyleBlock):
+                self.runtime("内部错误：未展开的样式块", stmt)
             elif isinstance(stmt, ImportStmt):
                 self.execute_import(stmt, scope)
             elif isinstance(stmt, VisualImport):

@@ -89,6 +89,19 @@ class ComponentDef(Node):
         self.params = params
         self.body = body
         self.defaults = dict(defaults) if defaults else {}
+        # v0.21：组件局部样式（静态检查阶段填充）
+        self.scope_id = None
+        self.style_css = ""
+
+
+class StyleBlock(Node):
+    """v0.21 组件局部样式块：`样式 { ... }`（原始 CSS 文本）。"""
+
+    def __init__(self, raw, content_line, content_col, line, col):
+        super().__init__(line, col)
+        self.raw = raw
+        self.content_line = content_line
+        self.content_col = content_col
 
 
 class NamedArg(Node):

@@ -28,6 +28,7 @@ from .ast_nodes import (
     SlotCall,
     SlotEntry,
     StringLit,
+    StyleBlock,
     Unary,
     UnaryNot,
     VarDecl,
@@ -150,12 +151,19 @@ class Parser:
             and self.peek(2).kind == "LPAREN"
         ):
             stmt = self.parse_component_def()
+        elif kind == "STYLE_BLOCK":
+            stmt = self.parse_style_block()
         else:
             stmt = self.parse_expr_stmt()
         self._compound = kind in ("若", "当", "凡", "定") or isinstance(
-            stmt, ComponentDef
+            stmt, (ComponentDef, StyleBlock)
         )
         return stmt
+
+    def parse_style_block(self):
+        t = self.advance()
+        content_line, content_col = t.meta if t.meta else (t.line, t.col)
+        return StyleBlock(t.value, content_line, content_col, t.line, t.col)
 
     def finish_statement(self):
         t = self.peek()

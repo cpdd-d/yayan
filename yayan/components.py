@@ -1,14 +1,22 @@
-"""v0.17 `.网页` 组件化：`.组件` 后缀、编译期引入、静态校验与展开（见 docs/26）。"""
+"""v0.17 `.网页` 组件化：`.组件` 后缀、编译期引入、静态校验与展开（见 docs/26）。
+
+v0.21 新增组件局部样式（scoped styles，见 docs/30）：`样式 { ... }` 块解析、
+CSS 子集校验、选择器作用域改写与元素作用域属性标记。
+"""
+import hashlib
 import os
 
 from .ast_nodes import (
+    Call,
     ComponentDef,
     ComponentUse,
     ImportStmt,
+    Name,
     Node,
     Program,
     Return,
     SlotCall,
+    StyleBlock,
     VisualImport,
 )
 from .errors import YayanSyntaxError
@@ -33,6 +41,652 @@ def _error(message, node, fallback_filename=None):
 
 def _error_at(message, line, col, filename):
     raise YayanSyntaxError(message, line, col, filename)
+
+
+# ---------- v0.21 组件局部样式（scoped styles） ----------
+
+_SCOPE_ATTR = "data-yy-scope"
+
+
+def scope_id_for(name):
+    """按组件名派生稳定短标识：UTF-8 名称的 SHA-256 前 8 位小写十六进制。"""
+    return hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
+
+
+def _offset_pos(text, base_line, base_col, offset):
+    line = base_line
+    col = base_col
+    i = 0
+    n = len(text)
+    while i < offset:
+        ch = text[i]
+        if ch == "\r":
+            if i + 1 < n and text[i + 1] == "\n":
+                i += 2
+            else:
+                i += 1
+            line += 1
+            col = 1
+            continue
+        if ch == "\n":
+            i += 1
+            line += 1
+            col = 1
+            continue
+        i += 1
+        col += 1
+    return line, col
+
+
+def _normalize_css_ws(text):
+    """折叠引号外连续空白为单个空格并去除首尾空白（引号内原样保留）。"""
+    out = []
+    quote = None
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch in " \t\r\n\f":
+            while i < n and text[i] in " \t\r\n\f":
+                i += 1
+            if out and i < n:
+                out.append(" ")
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _strip_css_comments(raw, base_line, base_col, filename):
+    out = list(raw)
+    n = len(raw)
+    i = 0
+    while i < n:
+        if raw[i] == "/" and i + 1 < n and raw[i + 1] == "*":
+            start = i
+            j = i + 2
+            while j < n and not (raw[j] == "*" and j + 1 < n and raw[j + 1] == "/"):
+                j += 1
+            if j >= n:
+                line, col = _offset_pos(raw, base_line, base_col, start)
+                _error_at("样式语法错误：注释未闭合", line, col, filename)
+            end = j + 2
+            for k in range(start, end):
+                if out[k] not in ("\n", "\r"):
+                    out[k] = " "
+            i = end
+        else:
+            i += 1
+    return "".join(out)
+
+
+def _valid_css_prop(name):
+    if not name:
+        return False
+    first = name[0]
+    if not (first.isalpha() or first in "_-"):
+        return False
+    return all(ch.isalnum() or ch in "_-" for ch in name[1:])
+
+
+class _SelectorParser:
+    def __init__(self, text, css, base_offset, scope_id):
+        self.text = text
+        self.css = css
+        self.base = base_offset
+        self.scope_id = scope_id
+        self.pos = 0
+        self.n = len(text)
+
+    def error(self, message, idx=None):
+        if idx is None:
+            idx = self.pos
+        if idx < 0:
+            idx = 0
+        if self.n > 0 and idx >= self.n:
+            idx = self.n - 1
+        self.css.error(message, self.base + idx)
+
+    @staticmethod
+    def _is_ident_start(ch):
+        return ch.isalpha() or ch in "_-"
+
+    @staticmethod
+    def _is_ident_char(ch):
+        return ch.isalnum() or ch in "_-"
+
+    def skip_ws(self):
+        while self.pos < self.n and self.text[self.pos] in " \t\r\n\f":
+            self.pos += 1
+
+    def parse_ident(self):
+        start = self.pos
+        if self.pos >= self.n:
+            self.error("非法选择器：期望标识符", start)
+        ch = self.text[self.pos]
+        if not self._is_ident_start(ch):
+            if ch.isdigit():
+                self.error("非法选择器：标识符不能以数字开头", start)
+            self.error(f"非法选择器字符：「{ch}」", start)
+        while self.pos < self.n and self._is_ident_char(self.text[self.pos]):
+            self.pos += 1
+        return self.text[start:self.pos]
+
+    def parse(self):
+        self.skip_ws()
+        if self.pos >= self.n:
+            self.error("选择器不能为空", 0)
+        selectors = []
+        while True:
+            selectors.append(self.parse_complex())
+            self.skip_ws()
+            if self.pos >= self.n:
+                break
+            if self.text[self.pos] == ",":
+                comma_pos = self.pos
+                self.pos += 1
+                self.skip_ws()
+                if self.pos >= self.n or self.text[self.pos] == ",":
+                    self.error("选择器列表中存在空选择器", comma_pos)
+                continue
+            self.error(f"非法选择器字符：「{self.text[self.pos]}」", self.pos)
+        return ", ".join(selectors)
+
+    def parse_complex(self):
+        self.skip_ws()
+        if self.pos >= self.n or self.text[self.pos] == ",":
+            self.error("选择器列表中存在空选择器", self.pos)
+        if self.text[self.pos] in ">+~":
+            self.error("选择器不能以组合符开头", self.pos)
+        compounds = [self.parse_compound()]
+        combinators = []
+        while True:
+            ws_start = self.pos
+            self.skip_ws()
+            had_ws = self.pos > ws_start
+            if self.pos >= self.n or self.text[self.pos] == ",":
+                break
+            ch = self.text[self.pos]
+            if ch in ">+~":
+                comb_pos = self.pos
+                self.pos += 1
+                self.skip_ws()
+                if self.pos >= self.n or self.text[self.pos] == ",":
+                    self.error("选择器不能以组合符结尾", comb_pos)
+                if self.text[self.pos] in ">+~":
+                    self.error("组合符不能连续出现", self.pos)
+                combinators.append(ch)
+                compounds.append(self.parse_compound())
+            elif had_ws:
+                combinators.append(" ")
+                compounds.append(self.parse_compound())
+            else:
+                self.error(f"非法选择器字符：「{ch}」", self.pos)
+        out = compounds[0]
+        for comb, comp in zip(combinators, compounds[1:]):
+            if comb == " ":
+                out += " " + comp
+            else:
+                out += " " + comb + " " + comp
+        return out + f'[{_SCOPE_ATTR}="{self.scope_id}"]'
+
+    def parse_compound(self):
+        start = self.pos
+        pieces = []
+        first = True
+        while self.pos < self.n:
+            ch = self.text[self.pos]
+            if ch in " \t\r\n\f,>+~":
+                break
+            if ch == ".":
+                self.pos += 1
+                pieces.append("." + self.parse_ident())
+            elif ch == "#":
+                self.pos += 1
+                pieces.append("#" + self.parse_ident())
+            elif ch == "[":
+                pieces.append(self.parse_attr())
+            elif ch == ":":
+                pieces.append(self.parse_pseudo())
+            elif ch == "*":
+                if not first:
+                    self.error("非法选择器：通配符 * 必须位于复合选择器开头", self.pos)
+                self.pos += 1
+                pieces.append("*")
+            elif ch in "()]}\"'@{};\\":
+                self.error(f"非法选择器字符：「{ch}」", self.pos)
+            else:
+                if not first:
+                    self.error("非法选择器：类型选择器必须位于复合选择器开头", self.pos)
+                pieces.append(self.parse_ident())
+            first = False
+        if not pieces:
+            if self.pos >= self.n or self.text[self.pos] == ",":
+                self.error("选择器列表中存在空选择器", start)
+            if self.text[self.pos] in ">+~":
+                self.error("选择器不能以组合符开头", start)
+            self.error(f"非法选择器字符：「{self.text[self.pos]}」", start)
+        return "".join(pieces)
+
+    def parse_attr(self):
+        start = self.pos
+        self.pos += 1
+        quote = None
+        i = self.pos
+        while i < self.n:
+            ch = self.text[i]
+            if quote is not None:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = None
+                i += 1
+                continue
+            if ch in ('"', "'"):
+                quote = ch
+                i += 1
+                continue
+            if ch == "[":
+                self.error("属性选择器不允许嵌套「[」", i)
+            if ch in "{};@":
+                self.error(f"属性选择器包含非法字符：「{ch}」", i)
+            if ch == "]":
+                inner = self.text[self.pos:i]
+                if not inner.strip():
+                    self.error("属性选择器不能为空", start)
+                self.pos = i + 1
+                return "[" + _normalize_css_ws(inner) + "]"
+            i += 1
+        self.error("属性选择器未闭合", start)
+
+    def _find_matching_paren(self, start):
+        depth = 0
+        quote = None
+        i = start
+        while i < self.n:
+            ch = self.text[i]
+            if quote is not None:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = None
+                i += 1
+                continue
+            if ch in ('"', "'"):
+                quote = ch
+                i += 1
+                continue
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return i
+            i += 1
+        self.error("伪类括号未闭合", start)
+
+    def _has_double_colon(self, start, end):
+        quote = None
+        i = start
+        while i < end:
+            ch = self.text[i]
+            if quote is not None:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = None
+                i += 1
+                continue
+            if ch in ('"', "'"):
+                quote = ch
+                i += 1
+                continue
+            if ch == ":" and i + 1 < end and self.text[i + 1] == ":":
+                return i
+            i += 1
+        return None
+
+    def parse_pseudo(self):
+        colon = self.pos
+        if self.pos + 1 < self.n and self.text[self.pos + 1] == ":":
+            self.pos += 2
+            name_start = self.pos
+            while self.pos < self.n and self._is_ident_char(self.text[self.pos]):
+                self.pos += 1
+            name = self.text[name_start:self.pos]
+            self.error(f"不支持伪元素「::{name}」", colon)
+        self.pos += 1
+        name = self.parse_ident()
+        piece = ":" + name
+        if self.pos < self.n and self.text[self.pos] == "(":
+            arg_start = self.pos
+            end = self._find_matching_paren(self.pos)
+            double = self._has_double_colon(arg_start + 1, end)
+            if double is not None:
+                self.pos = double + 2
+                name_start = self.pos
+                while self.pos < self.n and self._is_ident_char(self.text[self.pos]):
+                    self.pos += 1
+                inner_name = self.text[name_start:self.pos]
+                self.error(f"不支持伪元素「::{inner_name}」", double)
+            inner = self.text[arg_start + 1:end]
+            piece += "(" + _normalize_css_ws(inner) + ")"
+            self.pos = end + 1
+        return piece
+
+
+class _CssParser:
+    def __init__(self, code, base_line, base_col, scope_id, filename):
+        self.code = code
+        self.base_line = base_line
+        self.base_col = base_col
+        self.scope_id = scope_id
+        self.filename = filename
+        self.pos = 0
+        self.n = len(code)
+
+    def error(self, message, idx):
+        if idx < 0:
+            idx = 0
+        if self.n > 0 and idx >= self.n:
+            idx = self.n - 1
+        line, col = _offset_pos(self.code, self.base_line, self.base_col, idx)
+        _error_at(f"样式语法错误：{message}", line, col, self.filename)
+
+    def _skip_ws(self):
+        while self.pos < self.n and self.code[self.pos] in " \t\r\n\f":
+            self.pos += 1
+
+    def parse(self):
+        rules = []
+        while True:
+            self._skip_ws()
+            if self.pos >= self.n:
+                break
+            ch = self.code[self.pos]
+            if ch == "}":
+                self.error("多余的「}」", self.pos)
+            if ch == "@":
+                rules.append(self.parse_at_rule())
+            else:
+                rules.append(self.parse_rule())
+        return "".join(rules)
+
+    def parse_at_rule(self):
+        start = self.pos
+        self.pos += 1
+        name_start = self.pos
+        while self.pos < self.n and (
+            self.code[self.pos].isalnum() or self.code[self.pos] in "-_"
+        ):
+            self.pos += 1
+        name = self.code[name_start:self.pos]
+        if not name:
+            self.error("无效的 at-rule", start)
+        if name not in ("media", "supports"):
+            self.error(f"不支持的 at-rule：@{name}", start)
+        self._skip_ws()
+        prelude_start = self.pos
+        paren = 0
+        quote = None
+        i = self.pos
+        brace = -1
+        while i < self.n:
+            ch = self.code[i]
+            if quote is not None:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = None
+                i += 1
+                continue
+            if ch in ('"', "'"):
+                quote = ch
+                i += 1
+                continue
+            if ch == "(":
+                paren += 1
+                i += 1
+                continue
+            if ch == ")":
+                if paren == 0:
+                    self.error(f"@{name} 条件括号不匹配", i)
+                paren -= 1
+                i += 1
+                continue
+            if ch == "{":
+                if paren != 0:
+                    self.error(f"@{name} 条件括号未闭合", i)
+                brace = i
+                break
+            if ch in (";", "}") and paren == 0:
+                self.error(f"@{name} 缺少「{{」", i)
+            i += 1
+        if quote is not None:
+            self.error(f"@{name} 条件字符串未闭合", prelude_start)
+        if brace < 0:
+            if paren != 0:
+                self.error(f"@{name} 条件括号未闭合", prelude_start)
+            self.error(f"@{name} 缺少「{{」", start)
+        prelude = _normalize_css_ws(self.code[prelude_start:brace])
+        if not prelude:
+            self.error(f"@{name} 缺少条件", start)
+        self.pos = brace + 1
+        inner = []
+        while True:
+            self._skip_ws()
+            if self.pos >= self.n:
+                self.error(f"@{name} 缺少「}}」", brace)
+            if self.code[self.pos] == "}":
+                self.pos += 1
+                break
+            if self.code[self.pos] == "@":
+                self.error(f"@{name} 内只能包含普通规则", self.pos)
+            inner.append(self.parse_rule())
+        body = "".join(inner)
+        indented = ""
+        if body:
+            indented = "".join("  " + line + "\n" for line in body.splitlines())
+        return f"@{name} {prelude} {{\n{indented}}}\n"
+
+    def parse_rule(self):
+        sel_start = self.pos
+        quote = None
+        paren = 0
+        bracket = 0
+        i = self.pos
+        brace = -1
+        while i < self.n:
+            ch = self.code[i]
+            if quote is not None:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = None
+                i += 1
+                continue
+            if ch in ('"', "'"):
+                quote = ch
+                i += 1
+                continue
+            if ch == "(":
+                paren += 1
+            elif ch == ")":
+                if paren > 0:
+                    paren -= 1
+                else:
+                    self.error("选择器括号不匹配", i)
+            elif ch == "[":
+                bracket += 1
+            elif ch == "]":
+                if bracket > 0:
+                    bracket -= 1
+                else:
+                    self.error("选择器括号不匹配", i)
+            elif ch == "{":
+                if paren or bracket:
+                    self.error("选择器括号未闭合", i)
+                brace = i
+                break
+            elif ch == "}":
+                if paren or bracket:
+                    self.error("选择器括号未闭合", i)
+                sel_text = self.code[sel_start:i]
+                if not sel_text.strip():
+                    self.error("选择器不能为空", sel_start)
+                self.error("期望「{」", i)
+            i += 1
+        if quote is not None:
+            self.error("选择器字符串未闭合", sel_start)
+        if brace < 0:
+            if not self.code[sel_start:self.n].strip():
+                self.error("选择器不能为空", sel_start)
+            self.error("期望「{」", sel_start)
+        sel_raw = self.code[sel_start:brace]
+        if not sel_raw.strip():
+            self.error("选择器不能为空", sel_start)
+        selector = _SelectorParser(
+            sel_raw, self, sel_start, self.scope_id
+        ).parse()
+        self.pos = brace + 1
+        decls = self.parse_declarations(brace)
+        lines = [f"{selector} {{"]
+        for prop, value in decls:
+            lines.append(f"  {prop}: {value};")
+        lines.append("}")
+        return "\n".join(lines) + "\n"
+
+    def parse_declarations(self, open_pos):
+        decls = []
+        while True:
+            self._skip_ws()
+            if self.pos >= self.n:
+                self.error("期望「}」", open_pos)
+            if self.code[self.pos] == "}":
+                self.pos += 1
+                break
+            if self.code[self.pos] == ";":
+                self.error("多余的「;」", self.pos)
+            prop_start = self.pos
+            while self.pos < self.n and self.code[self.pos] not in ":;{} \t\r\n\f":
+                self.pos += 1
+            prop = self.code[prop_start:self.pos]
+            if not prop:
+                self.error("属性名不能为空", prop_start)
+            if not _valid_css_prop(prop):
+                self.error(f"属性名无效：{prop}", prop_start)
+            self._skip_ws()
+            if self.pos >= self.n:
+                self.error("期望「}」", open_pos)
+            if self.code[self.pos] != ":":
+                self.error("声明格式错误：期望「:」", self.pos)
+            self.pos += 1
+            val_start = self.pos
+            depth = 0
+            quote = None
+            i = self.pos
+            while i < self.n:
+                ch = self.code[i]
+                if quote is not None:
+                    if ch == "\\":
+                        i += 2
+                        continue
+                    if ch == quote:
+                        quote = None
+                    i += 1
+                    continue
+                if ch in ('"', "'"):
+                    quote = ch
+                    i += 1
+                    continue
+                if ch == "(":
+                    depth += 1
+                    i += 1
+                    continue
+                if ch == ")":
+                    if depth == 0:
+                        self.error("声明值括号不匹配", i)
+                    depth -= 1
+                    i += 1
+                    continue
+                if ch == "{":
+                    self.error("声明值中不允许「{」", i)
+                if ch == "}" and depth > 0:
+                    self.error("声明值括号未闭合", i)
+                if depth == 0 and ch in (";", "}"):
+                    break
+                i += 1
+            if quote is not None:
+                self.error("声明值字符串未闭合", val_start)
+            if depth != 0:
+                self.error("声明值括号未闭合", val_start)
+            if i >= self.n:
+                self.error("期望「}」", open_pos)
+            value = _normalize_css_ws(self.code[val_start:i])
+            if not value:
+                self.error("声明值不能为空", val_start)
+            decls.append((prop, value))
+            self.pos = i
+            if self.code[self.pos] == ";":
+                self.pos += 1
+                continue
+        return decls
+
+
+def compile_scoped_css(raw, content_line, content_col, scope_id, filename):
+    """校验并规范化 `样式` 块 CSS，返回改写选择器后的 CSS 文本。"""
+    code = _strip_css_comments(raw, content_line, content_col, filename)
+    return _CssParser(
+        code, content_line, content_col, scope_id, filename
+    ).parse()
+
+
+def mark_scoped_elements(node, scope_id):
+    """给组件自有静态元素调用（`标`/`空标`）打上作用域标识；跳过插槽内容。"""
+    if isinstance(node, Call):
+        if isinstance(node.callee, Name) and node.callee.name in ("标", "空标"):
+            node.scope_id = scope_id
+        for arg in node.args:
+            mark_scoped_elements(arg, scope_id)
+        return
+    if isinstance(node, ComponentUse):
+        for arg in node.args:
+            mark_scoped_elements(arg, scope_id)
+        for named_arg in node.named_args:
+            mark_scoped_elements(named_arg.expr, scope_id)
+        return
+    if isinstance(node, StyleBlock):
+        return
+    if isinstance(node, Node):
+        for key, value in vars(node).items():
+            if key in ("resolved", "enclosing_component"):
+                continue
+            if isinstance(value, Node):
+                mark_scoped_elements(value, scope_id)
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    if isinstance(item, Node):
+                        mark_scoped_elements(item, scope_id)
 
 
 def iter_nodes(obj):
@@ -63,6 +717,8 @@ class ComponentInfo:
         defaults=None,
         slot_names=None,
         def_node=None,
+        scope_id=None,
+        style_css="",
     ):
         self.name = name
         self.params = params
@@ -78,6 +734,8 @@ class ComponentInfo:
         else:
             self.slot_names = ["默认"] if has_slot else []
         self.has_slot = bool(self.slot_names)
+        self.scope_id = scope_id
+        self.style_css = style_css
 
 
 class _Unit:
@@ -178,6 +836,7 @@ class _Analyzer:
         in_slot=False,
         slot_state=None,
         enclosing_component=None,
+        allowed_style_blocks=None,
     ):
         """检查嵌套组件/引入、插槽位置与插槽片段禁用项。"""
 
@@ -186,6 +845,16 @@ class _Analyzer:
                 if in_slot:
                     _error("插槽片段内不允许定义组件", node, filename)
                 _error("组件定义只能位于文件顶层", node, filename)
+            if isinstance(node, StyleBlock):
+                if (
+                    allowed_style_blocks
+                    and id(node) in allowed_style_blocks
+                    and not in_slot
+                ):
+                    return
+                if in_slot or in_body:
+                    _error("样式 块只能直接位于组件定义体内", node, filename)
+                _error("样式 块只能出现在组件定义体内", node, filename)
             if isinstance(node, SlotCall):
                 name = getattr(node, "name", "默认")
                 label = _slot_label(name)
@@ -283,6 +952,7 @@ class _Analyzer:
             elif isinstance(stmt, ComponentDef):
                 seen_def = True
                 local_defs.append(stmt)
+                style_blocks = self._direct_style_blocks(stmt, path)
                 slot_state = {"names": []}
                 self._walk_structure(
                     stmt.body,
@@ -291,11 +961,14 @@ class _Analyzer:
                     in_body=True,
                     slot_state=slot_state,
                     enclosing_component=stmt,
+                    allowed_style_blocks={id(b) for b in style_blocks},
                 )
                 stmt.slot_names = list(slot_state["names"])
                 stmt.slot_count = len(slot_state["names"])
             else:
                 for node in iter_nodes(stmt):
+                    if isinstance(node, StyleBlock):
+                        _error("样式 块只能出现在组件定义体内", node, path)
                     if isinstance(node, SlotCall):
                         label = _slot_label(getattr(node, "name", "默认"))
                         _error(f"{label} 只能出现在组件体内", node, path)
@@ -349,6 +1022,7 @@ class _Analyzer:
                     )
                 seen_names.add(stmt.name)
                 local_defs.append(stmt)
+                style_blocks = self._direct_style_blocks(stmt, path)
                 slot_state = {"names": []}
                 self._walk_structure(
                     stmt.body,
@@ -357,6 +1031,7 @@ class _Analyzer:
                     in_body=True,
                     slot_state=slot_state,
                     enclosing_component=stmt,
+                    allowed_style_blocks={id(b) for b in style_blocks},
                 )
                 stmt.slot_names = list(slot_state["names"])
                 stmt.slot_count = len(slot_state["names"])
@@ -364,6 +1039,21 @@ class _Analyzer:
                 seen_content = True
                 self._walk_structure(stmt, path, "web", in_body=False)
         return imports, local_defs
+
+    @staticmethod
+    def _direct_style_blocks(stmt, path):
+        blocks = [
+            child
+            for child in stmt.body.stmts
+            if isinstance(child, StyleBlock)
+        ]
+        if len(blocks) > 1:
+            _error(
+                f"样式 块重复：组件 {stmt.name} 只能有一个样式块",
+                blocks[1],
+                path,
+            )
+        return blocks
 
     # ---------- 组件表、引入图与使用解析 ----------
 
@@ -376,6 +1066,25 @@ class _Analyzer:
         unit.import_nodes = imports
 
         for stmt in defs:
+            style_blocks = [
+                child
+                for child in stmt.body.stmts
+                if isinstance(child, StyleBlock)
+            ]
+            scope_id = None
+            style_css = ""
+            if style_blocks:
+                scope_id = scope_id_for(stmt.name)
+                style_css = compile_scoped_css(
+                    style_blocks[0].raw,
+                    style_blocks[0].content_line,
+                    style_blocks[0].content_col,
+                    scope_id,
+                    getattr(style_blocks[0], "filename", None) or path,
+                )
+                mark_scoped_elements(stmt.body, scope_id)
+            stmt.scope_id = scope_id
+            stmt.style_css = style_css
             info = ComponentInfo(
                 stmt.name,
                 list(stmt.params),
@@ -387,6 +1096,8 @@ class _Analyzer:
                 defaults=getattr(stmt, "defaults", None),
                 slot_names=getattr(stmt, "slot_names", None),
                 def_node=stmt,
+                scope_id=scope_id,
+                style_css=style_css,
             )
             if info.name in unit.local_defs:
                 _error(
@@ -635,7 +1346,7 @@ class _Analyzer:
 
 def _has_component_nodes(program):
     for node in iter_nodes(program):
-        if isinstance(node, (ComponentDef, ComponentUse, SlotCall)):
+        if isinstance(node, (ComponentDef, ComponentUse, SlotCall, StyleBlock)):
             return True
         if isinstance(node, VisualImport) and node.module.endswith(".组件"):
             return True
@@ -656,6 +1367,12 @@ def reject_component_syntax(program, filename):
         if isinstance(node, ComponentUse):
             _error(
                 f"仅 .网页 与 .组件 支持组件使用：{node.name}",
+                node,
+                filename,
+            )
+        if isinstance(node, StyleBlock):
+            _error(
+                "仅 .网页 与 .组件 支持 样式 块：样式 块只能出现在组件定义体内",
                 node,
                 filename,
             )
