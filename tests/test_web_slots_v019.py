@@ -1139,9 +1139,6 @@ class DefaultValueTests(YayanCliMixin, unittest.TestCase):
             ("空", "空"),
             ("列表", "[]"),
             ("字典", "{}"),
-            ("变量", "某变量"),
-            ("表达式", '"a" + "b"'),
-            ("字符串拼接", '"a" + "b"'),
         ]
         for label, value in cases:
             with self.subTest(label=label):

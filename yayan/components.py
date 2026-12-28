@@ -7,6 +7,7 @@ v0.24 新增插槽回退内容（见 docs/33）。
 v0.25 新增组件参数类型声明与校验（见 docs/34）。
 v0.26 新增 `.组件` 属性透传（见 docs/35）。
 v0.27 新增组件导入命名空间、组件别名与目录索引（见 docs/36）。
+v0.28 新增组件参数默认值表达式（见 docs/37）。
 """
 import hashlib
 import os
@@ -1262,6 +1263,7 @@ class ComponentInfo:
         def_node=None,
         scope_id=None,
         style_css="",
+        uses_page_scope=False,
     ):
         self.name = name
         self.params = params
@@ -1272,6 +1274,7 @@ class ComponentInfo:
         self.table = None
         self.def_node = def_node
         self.defaults = dict(defaults) if defaults else {}
+        self.uses_page_scope = uses_page_scope
         self.param_types = dict(param_types) if param_types else {}
         if slot_names is not None:
             self.slot_names = list(slot_names)
@@ -1911,6 +1914,7 @@ class _Analyzer:
                 def_node=stmt,
                 scope_id=scope_id,
                 style_css=style_css,
+                uses_page_scope=(mode == "web"),
             )
             if info.name in unit.local_defs:
                 _error(
@@ -1969,11 +1973,19 @@ class _Analyzer:
                 elif isinstance(stmt, ComponentDef):
                     info = unit.local_defs[stmt.name]
                     self._resolve_use_nodes(info.body, unit, info, path, mode)
+                    for default_expr in info.defaults.values():
+                        self._resolve_use_nodes(
+                            default_expr, unit, info, path, mode
+                        )
                 else:
                     self._resolve_use_nodes(stmt, unit, None, path, mode)
         else:
             for info in unit.local_defs.values():
                 self._resolve_use_nodes(info.body, unit, info, path, mode)
+                for default_expr in info.defaults.values():
+                    self._resolve_use_nodes(
+                        default_expr, unit, info, path, mode
+                    )
 
         if not is_root:
             self.units.setdefault(real, unit)

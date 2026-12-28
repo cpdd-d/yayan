@@ -148,15 +148,11 @@ class ComponentParamTypeSyntaxTests(YayanCliMixin, unittest.TestCase):
     def test_default_value_type_mismatch_rejected_at_definition(self):
         cases = [
             ("文本=1", "文本", "字符串"),
-            ('文本="一" + "二"', "文本", "字符串"),
             ('数字="3"', "数字", "数字"),
             ("数字=真", "数字", "数字"),
             ("数字=空", "数字", "数字"),
-            ("数字=某变量", "数字", "数字"),
-            ("数字=1 + 2", "数字", "数字"),
             ('布尔="真"', "布尔", "布尔"),
             ("布尔=1", "布尔", "布尔"),
-            ("布尔=真 且 假", "布尔", "布尔"),
             ("任意=1", "任意", "字符串"),
             ("任意=真", "任意", "字符串"),
         ]
@@ -821,13 +817,13 @@ class DefaultAndCompatibilityTests(YayanCliMixin, unittest.TestCase):
     def test_version_and_six_suffixes(self):
         self.require_impl()
         ver = self.run_cli("version")
-        self.assert_ok(ver, "雅言 v0.27.0\n")
+        self.assert_ok(ver, "雅言 v0.28.0\n")
         bad = self.write_source("x.html", program("言(1)"))
         res = run_yayan("check", str(bad))
         self.assert_error(
             res,
             "后缀",
-            "v0.27 支持 .雅言、.网页、.视觉、.数据、.脚本、.组件",
+            "v0.28 支持 .雅言、.网页、.视觉、.数据、.脚本、.组件",
         )
 
 

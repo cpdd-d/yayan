@@ -1,4 +1,4 @@
-"""命令行入口（雅言 v0.27）。"""
+"""命令行入口（雅言 v0.28）。"""
 import io
 import os
 import sys

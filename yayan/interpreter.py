@@ -907,12 +907,9 @@ class Interpreter:
                         f"内部错误：组件 {info.name} 缺少参数「{param_name}」",
                         node,
                     )
-                default = info.defaults[param_name]
-                ptype = info.param_types.get(param_name)
-                if ptype in ("数字", "布尔"):
-                    arg_values[param_name] = default
-                else:
-                    arg_values[param_name] = ComponentParam(str(default))
+                arg_values[param_name] = self._eval_component_default(
+                    info, param_name, info.defaults[param_name]
+                )
         passthrough_attrs = []
         for attr in getattr(node, "attrs", []):
             value = self.eval(attr.expr, scope)
@@ -1012,6 +1009,44 @@ class Interpreter:
             else:
                 new_meta.append((span_start, span_end, span_owner))
         return HtmlFragment(new_text, new_meta)
+
+    def _eval_component_default(self, info, param_name, expr):
+        scope = (
+            self.global_scope
+            if getattr(info, "uses_page_scope", False)
+            else self.builtin_scope
+        )
+        value = self.eval(expr, scope)
+        ptype = info.param_types.get(param_name)
+        if ptype == "数字":
+            ok = type(value) in (int, float)
+            expected = "数字"
+        elif ptype == "布尔":
+            ok = type(value) is bool
+            expected = "布尔"
+        elif ptype == "文本":
+            ok = isinstance(value, str)
+            expected = "文本"
+        else:
+            ok = isinstance(value, str)
+            expected = "字符串"
+        if not ok:
+            line, col = getattr(expr, "_default_pos", (expr.line, expr.col))
+            filename = (
+                getattr(expr, "filename", None)
+                or info.filename
+                or self.filename
+            )
+            raise YayanRuntimeError(
+                f"默认值类型不符：组件 {info.name} 的参数「{param_name}」"
+                f"的默认值必须是{expected}，实际为 {self.type_name(value)}",
+                line,
+                col,
+                filename,
+            )
+        if ptype in ("数字", "布尔"):
+            return value
+        return ComponentParam(str(value))
 
     def _component_param_type_error(self, info, param_name, ptype, value, node):
         expected = {

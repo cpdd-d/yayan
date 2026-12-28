@@ -56,6 +56,44 @@ def _attach_filename(node, filename):
     elif isinstance(node, (list, tuple)):
         for item in node:
             _attach_filename(item, filename)
+    elif isinstance(node, dict):
+        for item in node.values():
+            _attach_filename(item, filename)
+
+
+def _static_default_literal_type(node):
+    """默认值表达式若能静态判定为字面量，返回其类型名；否则返回 None。"""
+    if isinstance(node, StringLit):
+        return "str"
+    if isinstance(node, IntLit):
+        return "int"
+    if isinstance(node, FloatLit):
+        return "float"
+    if isinstance(node, BoolLit):
+        return "bool"
+    if isinstance(node, NoneLit):
+        return "空"
+    if isinstance(node, ListLit):
+        return "list"
+    if isinstance(node, DictLit):
+        return "字典"
+    if (
+        isinstance(node, Unary)
+        and node.op == "-"
+        and isinstance(node.operand, (IntLit, FloatLit))
+    ):
+        return "int" if isinstance(node.operand, IntLit) else "float"
+    return None
+
+
+def _default_literal_matches(ptype, literal_type):
+    if ptype in (None, "文本", "任意"):
+        return literal_type == "str"
+    if ptype == "数字":
+        return literal_type in ("int", "float")
+    if ptype == "布尔":
+        return literal_type == "bool"
+    return False
 
 
 class Parser:
@@ -318,62 +356,32 @@ class Parser:
         )
 
     def _parse_component_default(self, component_name, param_name, ptype):
-        def mismatch(token):
+        def mismatch(node):
+            if ptype is None:
+                self.error(
+                    f"组件参数默认值必须是字符串字面量：{param_name}", node
+                )
+            kind = {
+                "数字": "数字",
+                "布尔": "布尔",
+            }.get(ptype, "字符串")
             self.error(
                 f"组件参数默认值类型不符：组件 {component_name} 的参数「{param_name}」"
-                f"声明为 {ptype}，默认值必须是"
-                f"{'数字' if ptype == '数字' else '布尔' if ptype == '布尔' else '字符串'}字面量",
-                token,
+                f"声明为 {ptype}，默认值必须是{kind}字面量",
+                node,
             )
 
-        if ptype in (None, "文本", "任意"):
-            vt = self.peek()
-            if vt.kind != "STRING":
-                if ptype is None:
-                    self.error(
-                        f"组件参数默认值必须是字符串字面量：{param_name}", vt
-                    )
-                mismatch(vt)
-            self.advance()
-            if self.peek().kind not in ("COMMA", "RPAREN"):
-                if ptype is None:
-                    self.error(
-                        f"组件参数默认值必须是字符串字面量：{param_name}",
-                        self.peek(),
-                    )
-                mismatch(self.peek())
-            return vt.value
-        if ptype == "数字":
-            start = self.peek()
-            negative = False
-            if start.kind == "MINUS":
-                negative = True
-                self.advance()
-                start = self.peek()
-            if start.kind not in ("INT", "FLOAT"):
-                mismatch(start)
-            self.advance()
-            if start.kind == "INT":
-                value = int(start.value)
-            else:
-                value = float(start.value)
-            if negative:
-                value = -value
-            if self.peek().kind not in ("COMMA", "RPAREN"):
-                mismatch(self.peek())
-            return value
-        # 布尔
-        vt = self.peek()
-        if vt.kind == "真":
-            value = True
-        elif vt.kind == "假":
-            value = False
-        else:
-            mismatch(vt)
-        self.advance()
+        start = self.peek()
+        expr = self.parse_expr()
+        literal_type = _static_default_literal_type(expr)
+        if literal_type is not None and not _default_literal_matches(
+            ptype, literal_type
+        ):
+            mismatch(expr)
         if self.peek().kind not in ("COMMA", "RPAREN"):
             mismatch(self.peek())
-        return value
+        expr._default_pos = (start.line, start.col)
+        return expr
 
     def parse_import(self):
         t = self.advance()
