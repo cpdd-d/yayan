@@ -920,7 +920,13 @@ class Interpreter:
         for param_name in info.params:
             comp_scope.values[param_name] = Cell(arg_values[param_name])
         slot_provider = {
-            entry.name: (entry.block, scope) for entry in node.slots
+            entry.name: (
+                entry.block,
+                scope,
+                getattr(entry, "params", None),
+                entry,
+            )
+            for entry in node.slots
         }
         previous_in_slot = self._in_slot_code
         previous_in_fallback = self._in_fallback_code
@@ -1087,21 +1093,52 @@ class Interpreter:
                 break
         if provider is None:
             self.runtime(f"{label} 只能出现在组件体内", node)
+        slot_args = [
+            self.eval(arg_node, scope)
+            for arg_node in getattr(node, "args", [])
+        ]
         if not provider or name not in provider:
             fallback = getattr(node, "fallback", None)
             if fallback is not None:
                 return self.render_fallback(fallback, scope)
             return HtmlFragment("")
-        slot_node, caller_scope = provider[name]
-        return self.render_slot(slot_node, caller_scope)
+        slot_node, caller_scope, params, entry = provider[name]
+        return self.render_slot(
+            slot_node, caller_scope, slot_args, params, entry, name
+        )
 
-    def render_slot(self, slot_node, caller_scope):
+    @staticmethod
+    def _slot_param_value(value):
+        if isinstance(value, str):
+            return ComponentParam(str(value))
+        return value
+
+    def render_slot(
+        self, slot_node, caller_scope, slot_args=None, params=None, entry=None, name="默认"
+    ):
+        slot_args = slot_args if slot_args is not None else []
+        if params is not None:
+            if len(params) != len(slot_args):
+                message = (
+                    f"插槽参数数量不符：插槽「{name}」声明了 "
+                    f"{len(params)} 个参数，实际传入 {len(slot_args)} 个"
+                )
+                if entry is not None:
+                    self.runtime(message, entry)
+                raise YayanRuntimeError(
+                    message, slot_node.line, slot_node.col, self.filename
+                )
         previous_in_slot = self._in_slot_code
         self._in_slot_code = True
         self._root_owner_stack.append(None)
         try:
             parts = []
             scope = Scope(parent=caller_scope)
+            if params is not None:
+                for param_name, value in zip(params, slot_args):
+                    scope.values[param_name] = Cell(
+                        self._slot_param_value(value)
+                    )
             self._execute_slot_stmts(slot_node.stmts, scope, parts)
             return HtmlFragment("".join(parts))
         finally:

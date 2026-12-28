@@ -8,6 +8,7 @@ v0.25 新增组件参数类型声明与校验（见 docs/34）。
 v0.26 新增 `.组件` 属性透传（见 docs/35）。
 v0.27 新增组件导入命名空间、组件别名与目录索引（见 docs/36）。
 v0.28 新增组件参数默认值表达式（见 docs/37）。
+v0.29 新增组件插槽参数化（scoped slots，见 docs/38）。
 """
 import hashlib
 import os
@@ -1264,6 +1265,7 @@ class ComponentInfo:
         scope_id=None,
         style_css="",
         uses_page_scope=False,
+        slot_arg_counts=None,
     ):
         self.name = name
         self.params = params
@@ -1276,6 +1278,9 @@ class ComponentInfo:
         self.defaults = dict(defaults) if defaults else {}
         self.uses_page_scope = uses_page_scope
         self.param_types = dict(param_types) if param_types else {}
+        self.slot_arg_counts = (
+            dict(slot_arg_counts) if slot_arg_counts else {}
+        )
         if slot_names is not None:
             self.slot_names = list(slot_names)
         else:
@@ -1595,8 +1600,13 @@ class _Analyzer:
                             filename,
                         )
                     slot_state["names"].append(name)
+                    slot_state.setdefault("args", {})[name] = len(
+                        getattr(node, "args", [])
+                    )
                     if fallback is not None:
                         fallbacks.append(name)
+                for slot_arg in getattr(node, "args", []):
+                    visit(slot_arg)
                 if fallback is not None:
                     self._walk_structure(
                         fallback,
@@ -1741,7 +1751,7 @@ class _Analyzer:
                 seen_def = True
                 local_defs.append(stmt)
                 style_blocks = self._direct_style_blocks(stmt, path)
-                slot_state = {"names": [], "fallbacks": []}
+                slot_state = {"names": [], "fallbacks": [], "args": {}}
                 self._walk_structure(
                     stmt.body,
                     path,
@@ -1753,6 +1763,7 @@ class _Analyzer:
                 )
                 stmt.slot_names = list(slot_state["names"])
                 stmt.slot_count = len(slot_state["names"])
+                stmt.slot_arg_counts = dict(slot_state.get("args", {}))
             else:
                 for node in iter_nodes(stmt):
                     if isinstance(node, StyleBlock):
@@ -1838,7 +1849,7 @@ class _Analyzer:
                 seen_names.add(stmt.name)
                 local_defs.append(stmt)
                 style_blocks = self._direct_style_blocks(stmt, path)
-                slot_state = {"names": [], "fallbacks": []}
+                slot_state = {"names": [], "fallbacks": [], "args": {}}
                 self._walk_structure(
                     stmt.body,
                     path,
@@ -1850,6 +1861,7 @@ class _Analyzer:
                 )
                 stmt.slot_names = list(slot_state["names"])
                 stmt.slot_count = len(slot_state["names"])
+                stmt.slot_arg_counts = dict(slot_state.get("args", {}))
             else:
                 seen_content = True
                 self._walk_structure(stmt, path, "web", in_body=False)
@@ -1915,6 +1927,7 @@ class _Analyzer:
                 scope_id=scope_id,
                 style_css=style_css,
                 uses_page_scope=(mode == "web"),
+                slot_arg_counts=getattr(stmt, "slot_arg_counts", None),
             )
             if info.name in unit.local_defs:
                 _error(
@@ -2239,6 +2252,16 @@ class _Analyzer:
                         entry,
                         filename,
                     )
+                params = getattr(entry, "params", None)
+                if params is not None:
+                    expected = info.slot_arg_counts.get(entry.name, 0)
+                    if len(params) != expected:
+                        _error(
+                            f"插槽参数数量不符：插槽「{entry.name}」声明了 "
+                            f"{len(params)} 个参数，实际传入 {expected} 个",
+                            entry,
+                            filename,
+                        )
             node.resolved = info
             if owner is not None:
                 self.edges[owner].append((info, node))

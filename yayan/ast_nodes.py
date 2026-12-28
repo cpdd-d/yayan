@@ -139,24 +139,31 @@ class SlotCall(Node):
     """v0.18–v0.20 插槽渲染位置：`插槽()` / `插槽("名称")`（组件体内，含转发块）。
 
     v0.24：可选回退块 `插槽(...) { ... }`，调用方未提供该插槽时在定义方作用域渲染。
+    v0.29：可选插槽实参 `插槽("名称", 表达式...)` / `插槽(默认, 表达式...)`。
     """
 
-    def __init__(self, line, col, name="默认", fallback=None):
+    def __init__(self, line, col, name="默认", fallback=None, args=None):
         super().__init__(line, col)
         self.name = name
         # v0.20：静态检查阶段记录最近的 enclosing ComponentDef（页面作者片段保持 None）。
         self.enclosing_component = None
         # v0.24：回退内容块（Block 或 None）。
         self.fallback = fallback
+        # v0.29：插槽实参表达式列表（在组件体内求值）。
+        self.args = list(args) if args is not None else []
 
 
 class SlotEntry(Node):
-    """v0.19 使用块中的插槽片段：裸块记作 `默认`，命名块记作 `名称: { ... }`。"""
+    """v0.19 使用块中的插槽片段：裸块记作 `默认`，命名块记作 `名称: { ... }`。
 
-    def __init__(self, name, block, line, col):
+    v0.29：可选参数声明 `名称(参数...): { ... }`（params 为 None 表示未声明参数）。
+    """
+
+    def __init__(self, name, block, line, col, params=None):
         super().__init__(line, col)
         self.name = name
         self.block = block
+        self.params = list(params) if params is not None else None
 
 
 class ComponentAttr(Node):

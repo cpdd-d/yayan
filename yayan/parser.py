@@ -163,10 +163,10 @@ class Parser:
                 break
             if self.at_end():
                 self.error("期望「}」")
-            if mixing_guard and self.peek(1).kind == "COLON":
+            if mixing_guard and self._starts_named_slot_entry():
                 self.error("使用块不能混写裸块语句与命名插槽条目")
             stmts.append(self.parse_statement())
-            if mixing_guard and self.peek(1).kind == "COLON":
+            if mixing_guard and self._starts_named_slot_entry():
                 self.error("使用块不能混写裸块语句与命名插槽条目")
             self.finish_statement()
             self.skip_seps()
@@ -631,6 +631,59 @@ class Parser:
             parts.append("-" + nxt.value)
         return "".join(parts)
 
+    def _starts_named_slot_entry(self):
+        """v0.29：当前 token 是否开始一个命名插槽条目（含 `名称(参数...): {`）。"""
+        if self.peek(1).kind == "COLON":
+            return True
+        if self.peek().kind != "IDENT" or self.peek(1).kind != "LPAREN":
+            return False
+        depth = 0
+        k = 1
+        while True:
+            kind = self.peek(k).kind
+            if kind == "EOF":
+                return False
+            if kind == "LPAREN":
+                depth += 1
+            elif kind == "RPAREN":
+                depth -= 1
+                if depth == 0:
+                    return self.peek(k + 1).kind == "COLON"
+            k += 1
+
+    def _parse_slot_entry_params(self):
+        self.expect("LPAREN", "「(」")
+        params = []
+        seen = set()
+        if self.peek().kind == "RPAREN":
+            self.advance()
+            return params
+        while True:
+            tok = self.peek()
+            if tok.kind != "IDENT":
+                self.error(
+                    f"插槽参数名必须是标识符：「{tok.describe()}」", tok
+                )
+            tok = self.advance()
+            if tok.value in seen:
+                self.error(
+                    f"插槽参数名重复：{tok.value}（同一插槽条目内参数名必须唯一）",
+                    tok,
+                )
+            seen.add(tok.value)
+            params.append(tok.value)
+            if self.peek().kind == "COMMA":
+                self.advance()
+                if self.peek().kind != "IDENT":
+                    self.error(
+                        "期望 参数名（插槽参数列表不允许末尾逗号）",
+                        self.peek(),
+                    )
+                continue
+            break
+        self.expect("RPAREN", "「)」")
+        return params
+
     def parse_component_slot_block(self):
         t = self.expect("LBRACE", "「{」")
         self.skip_seps()
@@ -641,7 +694,7 @@ class Parser:
                     "默认", Block([], t.line, t.col), t.line, t.col
                 )
             ]
-        if self.peek(1).kind == "COLON":
+        if self._starts_named_slot_entry():
             return self._parse_named_slot_entries()
         block = self._parse_block_body(t, mixing_guard=True)
         return [SlotEntry("默认", block, t.line, t.col)]
@@ -667,9 +720,19 @@ class Parser:
                         f"插槽名必须是标识符：「{tok.value}」", tok
                     )
                 self.error("使用块不能混写裸块语句与命名插槽条目", tok)
-            if self.peek(1).kind != "COLON":
+            if not self._starts_named_slot_entry():
                 self.error("使用块不能混写裸块语句与命名插槽条目", tok)
             name_tok = self.advance()
+            params = None
+            if self.peek().kind == "LPAREN":
+                params = self._parse_slot_entry_params()
+            if self.peek().kind != "COLON":
+                if params is None:
+                    self.error("使用块不能混写裸块语句与命名插槽条目", name_tok)
+                self.error(
+                    "期望「:」（命名插槽参数格式为 名称(参数...): { ... }）",
+                    self.peek(),
+                )
             self.advance()
             self._skip_newlines()
             if self.peek().kind != "LBRACE":
@@ -686,7 +749,11 @@ class Parser:
             block = self.parse_block()
             entries.append(
                 SlotEntry(
-                    name_tok.value, block, name_tok.line, name_tok.col
+                    name_tok.value,
+                    block,
+                    name_tok.line,
+                    name_tok.col,
+                    params=params,
                 )
             )
         return entries
@@ -789,21 +856,35 @@ class Parser:
                         node.fallback = self.parse_block()
                     return node
                 arg = self.peek()
-                if arg.kind != "STRING":
+                value = "默认"
+                if arg.kind == "IDENT" and arg.value == "默认":
+                    self.advance()
+                elif arg.kind == "STRING":
+                    self.advance()
+                    value = arg.value
+                    if not value.isidentifier() or value in KEYWORDS:
+                        self.error(f"插槽名必须是标识符：「{value}」", arg)
+                else:
                     self.error(
                         "插槽() 不接受参数：插槽名必须是字符串字面量", arg
                     )
-                self.advance()
+                slot_args = []
+                if self.peek().kind == "COMMA":
+                    self.advance()
+                    if self.peek().kind != "RPAREN":
+                        slot_args.append(self.parse_expr())
+                        while self.peek().kind == "COMMA":
+                            self.advance()
+                            if self.peek().kind == "RPAREN":
+                                break
+                            slot_args.append(self.parse_expr())
                 if self.peek().kind != "RPAREN":
                     self.error(
                         "插槽() 不接受参数：插槽名必须是字符串字面量",
                         self.peek(),
                     )
                 self.advance()
-                value = arg.value
-                if not value.isidentifier() or value in KEYWORDS:
-                    self.error(f"插槽名必须是标识符：「{value}」", arg)
-                node = SlotCall(t.line, t.col, value)
+                node = SlotCall(t.line, t.col, value, args=slot_args)
                 if self.peek().kind == "LBRACE":
                     node.fallback = self.parse_block()
                 return node

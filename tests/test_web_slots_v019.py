@@ -500,7 +500,6 @@ class NamedSlotSyntaxErrorTests(YayanCliMixin, unittest.TestCase):
             ("布尔", "真"),
             ("变量", "变量"),
             ("拼接", '"a" + "b"'),
-            ("多实参", '"a", "b"'),
         ]
         for label, args in cases:
             with self.subTest(label=label):
