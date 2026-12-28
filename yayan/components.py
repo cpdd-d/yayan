@@ -9,6 +9,7 @@ v0.26 新增 `.组件` 属性透传（见 docs/35）。
 v0.27 新增组件导入命名空间、组件别名与目录索引（见 docs/36）。
 v0.28 新增组件参数默认值表达式（见 docs/37）。
 v0.29 新增组件插槽参数化（scoped slots，见 docs/38）。
+v0.30 新增动态组件调用（`用 (选择器表达式)(...)`，见 docs/39）。
 """
 import hashlib
 import os
@@ -20,6 +21,7 @@ from .ast_nodes import (
     ComponentDef,
     ComponentImport,
     ComponentUse,
+    DynamicComponentUse,
     DictLit,
     FloatLit,
     ImportStmt,
@@ -1178,6 +1180,8 @@ def _mark_slot_call_fallbacks(node, scope_id):
             mark_scoped_elements(fallback, scope_id)
         return
     if isinstance(node, ComponentUse):
+        if isinstance(node, DynamicComponentUse):
+            _mark_slot_call_fallbacks(node.selector, scope_id)
         for arg in node.args:
             _mark_slot_call_fallbacks(arg, scope_id)
         for named_arg in node.named_args:
@@ -1210,6 +1214,8 @@ def mark_scoped_elements(node, scope_id):
             mark_scoped_elements(arg, scope_id)
         return
     if isinstance(node, ComponentUse):
+        if isinstance(node, DynamicComponentUse):
+            mark_scoped_elements(node.selector, scope_id)
         for arg in node.args:
             mark_scoped_elements(arg, scope_id)
         for named_arg in node.named_args:
@@ -1662,6 +1668,8 @@ class _Analyzer:
                 if in_slot:
                     _error("插槽片段内不允许使用 返", node, filename)
             if isinstance(node, ComponentUse):
+                if isinstance(node, DynamicComponentUse):
+                    visit(node.selector)
                 for arg in node.args:
                     visit(arg)
                 for named_arg in node.named_args:
@@ -2195,6 +2203,12 @@ class _Analyzer:
         nodes = [root] if root_is_stmt else list(iter_nodes(root))
         for node in nodes:
             if not isinstance(node, ComponentUse):
+                continue
+            if isinstance(node, DynamicComponentUse):
+                # v0.30：动态目标在运行期解析；仅绑定当前文件可见组件表/命名空间表，
+                # 跳过目标接口（参数/插槽）静态校验，不计入编译期递归图。
+                node.dynamic_table = unit.table
+                node.dynamic_namespaces = unit.namespaces
                 continue
             filename = getattr(node, "filename", None) or path
             namespace = getattr(node, "namespace", None)

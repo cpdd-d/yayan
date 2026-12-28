@@ -13,6 +13,7 @@ from .ast_nodes import (
     Compare,
     ComponentDef,
     ComponentUse,
+    DynamicComponentUse,
     DictLit,
     ExprStmt,
     FloatLit,
@@ -853,8 +854,153 @@ class Interpreter:
             return self.from_external(result)
         self.runtime(f"类型不符：{self.type_name(callee)} 不可调用", node)
 
+    def _eval_dynamic_component_use(self, node, scope):
+        """v0.30：先求值选择器，再按当前文件组件表解析、校验接口、检查递归并复用静态调用。"""
+        selector_value = self.eval(node.selector, scope)
+        if not isinstance(selector_value, str):
+            self.runtime(
+                "类型不符：动态组件选择器必须是字符串，"
+                f"实际为 {self.type_name(selector_value)}",
+                node,
+            )
+        selector_text = str(selector_value)
+        info = self._resolve_dynamic_component(node, selector_text)
+        previous_display = node._dynamic_display
+        node._dynamic_display = selector_text
+        try:
+            self._validate_dynamic_component_interface(node, info)
+            self._check_dynamic_component_cycle(node, info)
+            return self._eval_resolved_component_use(node, scope, info=info)
+        finally:
+            node._dynamic_display = previous_display
+
+    def _resolve_dynamic_component(self, node, selector_text):
+        table = getattr(node, "dynamic_table", None)
+        if table is None:
+            self.runtime(f"未定义的组件：{selector_text}", node)
+        info = table.get(selector_text)
+        if info is not None:
+            return info
+        if selector_text.count(".") == 1:
+            namespace, member = selector_text.split(".", 1)
+            if namespace and member:
+                namespaces = getattr(node, "dynamic_namespaces", None) or {}
+                exports = namespaces.get(namespace)
+                if exports is None:
+                    self.runtime(
+                        f"未定义的组件命名空间：{namespace}", node
+                    )
+                info = exports.get(member)
+                if info is not None:
+                    return info
+                self.runtime(f"未定义的组件：{selector_text}", node)
+        self.runtime(f"未定义的组件：{selector_text}", node)
+
+    def _validate_dynamic_component_interface(self, node, info):
+        display = node.display_name
+        params = info.params
+        defaults = info.defaults
+        required_count = len(params) - len(defaults)
+        named_args = node.named_args
+        if not named_args:
+            if len(node.args) > len(params):
+                self.runtime(
+                    f"参数数量不符：组件 {display} 需要 {len(params)} 个参数，"
+                    f"实际为 {len(node.args)} 个",
+                    node,
+                )
+            if not defaults:
+                if len(node.args) != len(params):
+                    self.runtime(
+                        f"参数数量不符：组件 {display} 需要 {len(params)} 个参数，"
+                        f"实际为 {len(node.args)} 个",
+                        node,
+                    )
+            elif len(node.args) < required_count:
+                missing = params[len(node.args) : required_count]
+                self.runtime(
+                    f"缺少参数：组件 {display} 缺少参数"
+                    f"「{'、'.join(missing)}」",
+                    node,
+                )
+            node.bound_names = list(params[: len(node.args)])
+        else:
+            if len(node.args) > len(params):
+                actual = len(node.args) + len(named_args)
+                self.runtime(
+                    f"参数数量不符：组件 {display} 需要 {len(params)} 个参数，"
+                    f"实际为 {actual} 个",
+                    node,
+                )
+            assigned = set()
+            bound_names = []
+            for index in range(len(node.args)):
+                param_name = params[index]
+                assigned.add(param_name)
+                bound_names.append(param_name)
+            for named_arg in named_args:
+                if named_arg.name not in params:
+                    self.runtime(
+                        f"未知参数：组件 {display} 没有参数「{named_arg.name}」",
+                        node,
+                    )
+                if named_arg.name in assigned:
+                    self.runtime(
+                        f"参数重复：组件 {display} 的参数"
+                        f"「{named_arg.name}」只能出现一次",
+                        node,
+                    )
+                assigned.add(named_arg.name)
+                bound_names.append(named_arg.name)
+            missing = [
+                param
+                for param in params
+                if param not in assigned and param not in defaults
+            ]
+            if missing:
+                self.runtime(
+                    f"缺少参数：组件 {display} 缺少参数"
+                    f"「{'、'.join(missing)}」",
+                    node,
+                )
+            node.bound_names = bound_names
+        for entry in node.slots:
+            if entry.name not in info.slot_names:
+                if entry.name == "默认":
+                    self.runtime(
+                        f"组件 {display} 未声明 插槽()，不能传入插槽片段",
+                        node,
+                    )
+                self.runtime(
+                    f"组件 {display} 未声明插槽「{entry.name}」，"
+                    "不能传入插槽片段",
+                    node,
+                )
+            slot_params = getattr(entry, "params", None)
+            if slot_params is not None:
+                expected = info.slot_arg_counts.get(entry.name, 0)
+                if len(slot_params) != expected:
+                    self.runtime(
+                        f"插槽参数数量不符：插槽「{entry.name}」声明了 "
+                        f"{len(slot_params)} 个参数，实际传入 {expected} 个",
+                        node,
+                    )
+
+    def _check_dynamic_component_cycle(self, node, info):
+        active = [frame_info for frame_info, _ in self._slot_frames]
+        for index, frame_info in enumerate(active):
+            if frame_info is info:
+                chain = [item.name for item in active[index:]] + [info.name]
+                self.runtime("组件递归：" + " → ".join(chain), node)
+
     def eval_component_use(self, node, scope):
-        info = node.resolved
+        if isinstance(node, DynamicComponentUse):
+            return self._eval_dynamic_component_use(node, scope)
+        return self._eval_resolved_component_use(node, scope)
+
+    def _eval_resolved_component_use(self, node, scope, info=None):
+        if info is None:
+            info = node.resolved
         if info is None:
             self.runtime(f"内部错误：未解析的组件使用：{node.display_name}", node)
         bound_names = getattr(node, "bound_names", None)

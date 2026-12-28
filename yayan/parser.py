@@ -11,6 +11,7 @@ from .ast_nodes import (
     ComponentDef,
     ComponentImport,
     ComponentUse,
+    DynamicComponentUse,
     DictLit,
     ExprStmt,
     FloatLit,
@@ -539,6 +540,47 @@ class Parser:
             namespace=namespace,
         )
 
+    def _looks_like_dynamic_component_use(self):
+        """v0.30：`用 (` 的匹配右括号后紧跟第二个 `(` 时判为动态组件调用。"""
+        if self.peek(1).kind != "LPAREN":
+            return False
+        depth = 0
+        k = 1
+        while True:
+            kind = self.peek(k).kind
+            if kind == "EOF":
+                return False
+            if kind == "LPAREN":
+                depth += 1
+            elif kind == "RPAREN":
+                depth -= 1
+                if depth == 0:
+                    return self.peek(k + 1).kind == "LPAREN"
+            k += 1
+
+    def parse_dynamic_component_use(self):
+        t = self.advance()
+        self.expect("LPAREN", "「(」")
+        selector = self.parse_expr()
+        self.expect("RPAREN", "「)」")
+        self.expect("LPAREN", "「(」")
+        args, named_args = self.parse_component_arg_list()
+        attrs = []
+        if self._looks_like_component_attr_list():
+            attrs = self.parse_component_attr_list()
+        slots = []
+        if self.peek().kind == "LBRACE":
+            slots = self.parse_component_slot_block()
+        return DynamicComponentUse(
+            selector,
+            args,
+            t.line,
+            t.col,
+            named_args=named_args,
+            slots=slots,
+            attrs=attrs,
+        )
+
     def _looks_like_component_attr_list(self):
         if self.peek().kind != "LBRACKET":
             return False
@@ -833,6 +875,8 @@ class Parser:
             self.advance()
             return NoneLit(t.line, t.col)
         if kind == "IDENT":
+            if t.value == "用" and self._looks_like_dynamic_component_use():
+                return self.parse_dynamic_component_use()
             if (
                 t.value == "用"
                 and self.peek(1).kind == "IDENT"

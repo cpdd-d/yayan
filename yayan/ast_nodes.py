@@ -218,6 +218,44 @@ class ComponentUse(Node):
         return None
 
 
+class DynamicComponentUse(ComponentUse):
+    """v0.30 动态组件调用：`用 (选择器表达式)(实参...) [属性...] { 插槽 }`（见 docs/39）。
+
+    选择器表达式在运行期求值为字符串组件名，再按当前文件组件表/命名空间表解析；
+    静态信息（组件表/命名空间表）在预处理阶段绑定到 dynamic_table/dynamic_namespaces。
+    """
+
+    def __init__(
+        self,
+        selector,
+        args,
+        line,
+        col,
+        named_args=None,
+        slots=None,
+        attrs=None,
+    ):
+        super().__init__(
+            None,
+            args,
+            line,
+            col,
+            named_args=named_args,
+            slots=slots,
+            attrs=attrs,
+        )
+        self.selector = selector
+        self.dynamic_table = None
+        self.dynamic_namespaces = None
+        self._dynamic_display = None
+
+    @property
+    def display_name(self):
+        if self._dynamic_display is not None:
+            return self._dynamic_display
+        return "动态组件"
+
+
 class ExprStmt(Node):
     def __init__(self, expr, line, col):
         super().__init__(line, col)

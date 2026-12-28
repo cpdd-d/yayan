@@ -1082,13 +1082,13 @@ class SlotParamRegressionTests(YayanCliMixin, unittest.TestCase):
     def test_version_and_six_suffixes(self):
         self.require_impl()
         ver = self.run_cli("version")
-        self.assert_ok(ver, "雅言 v0.29.0\n")
+        self.assert_ok(ver, "雅言 v0.30.0\n")
         bad = self.write_source("x.html", program('言(1)'))
         res = run_yayan("check", str(bad))
         self.assert_error(
             res,
             "后缀",
-            "v0.29 支持 .雅言、.网页、.视觉、.数据、.脚本、.组件",
+            "v0.30 支持 .雅言、.网页、.视觉、.数据、.脚本、.组件",
         )
 
 
